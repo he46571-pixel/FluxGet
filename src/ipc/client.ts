@@ -1,0 +1,945 @@
+import { Channel, invoke } from '@tauri-apps/api/core';
+import type {
+  AddTaskRequest,
+  AddTorrentRequest,
+  AppUpdateInfo,
+  BackupImportSummary,
+  BatchUploadResult,
+  BrowseUploadTargetResult,
+  BtSettings,
+  DiskSpaceInfo,
+  DownloadTask,
+  EngineSettings,
+  FileHashesResult,
+  GdriveFileItem,
+  GdriveFolderExpandResult,
+  GdriveStatus,
+  MediaInstallProgress,
+  MediaInterceptPayload,
+  MediaProbeResult,
+  MediaTaskRequest,
+  MediaToolsStatus,
+  PlatformInfo,
+  ProbeRequest,
+  ProbeResult,
+  RcloneDriveStatus,
+  SiteGrabResult,
+  TaskDetailSnapshot,
+  TaskTuningUpdate,
+  TelemetrySnapshot,
+  TorrentProbeResult,
+  TorrentTaskSnapshot,
+  UploadRecord,
+  WebDavEntry,
+  WebDavProfile,
+  WebDavUploadProgress,
+} from './types';
+
+const MEDIA_PLATFORM_DOMAINS = [
+  'youtube.com',
+  'youtu.be',
+  'music.youtube.com',
+  'bilibili.com',
+  'b23.tv',
+  'x.com',
+  'twitter.com',
+  'instagram.com',
+  'tiktok.com',
+  'facebook.com',
+  'fb.watch',
+  'twitch.tv',
+  'vimeo.com',
+  'soundcloud.com',
+  'dailymotion.com',
+  'nicovideo.jp',
+];
+
+export function isMediaPlatformUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase();
+    const path = u.pathname.toLowerCase();
+    if (MEDIA_PLATFORM_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
+      return true;
+    }
+    return path.endsWith('.m3u8') || path.endsWith('.mpd');
+  } catch {
+    return false;
+  }
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function getLabStreamUrl(preset: '128mb-turbo' | '256mb-extreme' | '48mb-antiban'): string {
+  return `http://127.0.0.1:17890/api/v1/lab-file/${preset}`;
+}
+
+async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let errText = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data?.error) errText = data.error;
+    } catch {
+      // ignore json parse error
+    }
+    throw new Error(errText);
+  }
+  return (await res.json()) as T;
+}
+
+export async function windowClose(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function windowMinimize(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().minimize();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function windowToggleMaximize(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().toggleMaximize();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function windowHideToTray(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().hide();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+let activeWs: WebSocket | null = null;
+
+export const fluxClient = {
+  async getPlatformInfo(): Promise<PlatformInfo> {
+    if (isTauriRuntime()) {
+      return invoke<PlatformInfo>('get_platform_info');
+    }
+    return httpJson<PlatformInfo>('/api/v1/platform');
+  },
+
+  async probeUrl(req: ProbeRequest): Promise<ProbeResult> {
+    if (isTauriRuntime()) {
+      return invoke<ProbeResult>('probe_url_cmd', { req });
+    }
+    return httpJson<ProbeResult>('/api/v1/probe', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  },
+
+  async listTasks(): Promise<DownloadTask[]> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask[]>('list_tasks');
+    }
+    return httpJson<DownloadTask[]>('/api/v1/tasks');
+  },
+
+  async addTask(req: AddTaskRequest): Promise<DownloadTask> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask>('add_task', { req });
+    }
+    return httpJson<DownloadTask>('/api/v1/tasks', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  },
+
+  async pauseTask(taskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('pause_task', { taskId });
+      return;
+    }
+    await httpJson(`/api/v1/tasks/${encodeURIComponent(taskId)}/pause`, { method: 'POST' });
+  },
+
+  async resumeTask(taskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('resume_task', { taskId });
+      return;
+    }
+    await httpJson(`/api/v1/tasks/${encodeURIComponent(taskId)}/resume`, { method: 'POST' });
+  },
+
+  async pauseAll(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('pause_all');
+      return;
+    }
+    await httpJson('/api/v1/tasks/pause-all', { method: 'POST' });
+  },
+
+  async resumeAll(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('resume_all');
+      return;
+    }
+    await httpJson('/api/v1/tasks/resume-all', { method: 'POST' });
+  },
+
+  async updateTaskTuning(taskId: string, update: TaskTuningUpdate): Promise<DownloadTask> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask>('update_task_tuning', { taskId, update });
+    }
+    return httpJson<DownloadTask>(`/api/v1/tasks/${encodeURIComponent(taskId)}/tuning`, {
+      method: 'PATCH',
+      body: JSON.stringify(update),
+    });
+  },
+
+  async getTaskDetail(taskId: string): Promise<TaskDetailSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<TaskDetailSnapshot>('get_task_detail', { taskId });
+    }
+    return httpJson<TaskDetailSnapshot>(`/api/v1/tasks/${encodeURIComponent(taskId)}/detail`);
+  },
+
+  async setInspectedTask(taskId: string | null): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('set_inspected_task', { taskId });
+      return;
+    }
+    if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+      activeWs.send(JSON.stringify({ inspectTaskId: taskId }));
+    } else if (taskId) {
+      await httpJson(`/api/v1/tasks/${encodeURIComponent(taskId)}/detail`).catch(() => {});
+    }
+  },
+
+  async deleteTask(taskId: string, deleteFiles: boolean): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_task', { taskId, deleteFiles });
+      return;
+    }
+    await httpJson(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}?deleteFiles=${deleteFiles ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async getSettings(): Promise<EngineSettings> {
+    if (isTauriRuntime()) {
+      return invoke<EngineSettings>('get_settings');
+    }
+    return httpJson<EngineSettings>('/api/v1/settings');
+  },
+
+  async updateSettings(settings: EngineSettings): Promise<EngineSettings> {
+    if (isTauriRuntime()) {
+      return invoke<EngineSettings>('update_settings', { settings });
+    }
+    return httpJson<EngineSettings>('/api/v1/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    });
+  },
+
+  async setGlobalSpeedLimit(speedLimitBps: number): Promise<EngineSettings> {
+    if (isTauriRuntime()) {
+      return invoke<EngineSettings>('set_global_speed_limit', { speedLimitBps });
+    }
+    return httpJson<EngineSettings>('/api/v1/settings/speed-limit', {
+      method: 'PUT',
+      body: JSON.stringify({ speedLimitBps }),
+    });
+  },
+
+  async batchAddTasks(reqs: AddTaskRequest[]): Promise<DownloadTask[]> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask[]>('batch_add_tasks', { reqs });
+    }
+    return httpJson<DownloadTask[]>('/api/v1/tasks/batch', {
+      method: 'POST',
+      body: JSON.stringify(reqs),
+    });
+  },
+
+  async updateTaskUrl(
+    taskId: string,
+    newUrl: string,
+    headers?: Record<string, string>,
+  ): Promise<DownloadTask> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask>('update_task_url', { taskId, newUrl, headers });
+    }
+    return httpJson<DownloadTask>(`/api/v1/tasks/${encodeURIComponent(taskId)}/url`, {
+      method: 'PATCH',
+      body: JSON.stringify({ url: newUrl, headers }),
+    });
+  },
+
+  async getMediaToolsStatus(): Promise<MediaToolsStatus> {
+    if (isTauriRuntime()) {
+      return invoke<MediaToolsStatus>('get_media_tools_status');
+    }
+    return httpJson<MediaToolsStatus>('/api/v1/media/tools');
+  },
+
+  async installMediaTools(): Promise<MediaToolsStatus> {
+    if (isTauriRuntime()) {
+      return invoke<MediaToolsStatus>('install_media_tools');
+    }
+    return httpJson<MediaToolsStatus>('/api/v1/media/tools/install', { method: 'POST' });
+  },
+
+  async getMediaInstallProgress(): Promise<MediaInstallProgress> {
+    if (isTauriRuntime()) {
+      return invoke<MediaInstallProgress>('get_media_install_progress');
+    }
+    return httpJson<MediaInstallProgress>('/api/v1/media/tools/progress');
+  },
+
+  async probeMedia(url: string, headers: Record<string, string> = {}): Promise<MediaProbeResult> {
+    if (isTauriRuntime()) {
+      return invoke<MediaProbeResult>('probe_media_cmd', { url, headers });
+    }
+    return httpJson<MediaProbeResult>('/api/v1/media/probe', {
+      method: 'POST',
+      body: JSON.stringify({ url, headers }),
+    });
+  },
+
+  async addMediaTask(req: MediaTaskRequest): Promise<DownloadTask> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask>('add_media_task', { req });
+    }
+    return httpJson<DownloadTask>('/api/v1/media/tasks', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  },
+
+  async openTaskFile(taskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('open_task_file', { taskId });
+    }
+  },
+
+  async takePendingMediaIntercept(): Promise<MediaInterceptPayload | null> {
+    if (isTauriRuntime()) {
+      return invoke<MediaInterceptPayload | null>('take_pending_media_intercept');
+    }
+    return null;
+  },
+
+  async revealTaskInFolder(taskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('reveal_task_in_folder', { taskId });
+    }
+  },
+
+  async pickFolder(defaultPath?: string): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>('pick_folder', { defaultPath });
+    }
+    return null;
+  },
+
+  async pickFiles(allowMultiple = true, defaultPath?: string): Promise<string[]> {
+    if (isTauriRuntime()) {
+      return invoke<string[]>('pick_files_cmd', {
+        allowMultiple,
+        defaultPath: defaultPath || null,
+      });
+    }
+    return [];
+  },
+
+  async getAutostartEnabled(): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('get_autostart_enabled');
+    }
+    return false;
+  },
+
+  async setAutostartEnabled(enabled: boolean): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('set_autostart_enabled', { enabled });
+    }
+    return false;
+  },
+
+  async triggerPostCompleteAction(action: 'none' | 'shutdown' | 'sleep'): Promise<void> {
+    if (action !== 'none' && isTauriRuntime()) {
+      await invoke('trigger_post_complete_action', { action });
+    }
+  },
+
+  async grabSiteLinks(
+    url: string,
+    headers?: Record<string, string>,
+    password?: string,
+    maxDepth = 1,
+  ): Promise<SiteGrabResult> {
+    if (isTauriRuntime()) {
+      return invoke<SiteGrabResult>('grab_site_links_cmd', {
+        url,
+        headers,
+        password: password || null,
+        maxDepth,
+      });
+    }
+    throw new Error('網頁全連結爬蟲僅支援於 FluxGet 桌面版執行');
+  },
+
+  async gdriveStatus(): Promise<GdriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveStatus>('gdrive_status_cmd');
+    }
+    return {
+      configured: false,
+      signedIn: false,
+      clientId: '',
+      email: null,
+      displayName: null,
+      storageLimit: null,
+      storageUsage: null,
+    };
+  },
+
+  async gdriveLogin(clientId: string, clientSecret?: string): Promise<GdriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveStatus>('gdrive_login_cmd', {
+        clientId,
+        clientSecret: clientSecret || null,
+      });
+    }
+    throw new Error('Google 登入僅支援於 FluxGet 桌面版執行');
+  },
+
+  async gdriveLogout(): Promise<GdriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveStatus>('gdrive_logout_cmd');
+    }
+    return {
+      configured: false,
+      signedIn: false,
+      clientId: '',
+      email: null,
+      displayName: null,
+      storageLimit: null,
+      storageUsage: null,
+    };
+  },
+
+  async gdriveListFiles(folderId?: string, search?: string): Promise<GdriveFileItem[]> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveFileItem[]>('gdrive_list_files_cmd', {
+        folderId: folderId || null,
+        search: search || null,
+      });
+    }
+    return [];
+  },
+
+  async gdriveDownloadFile(
+    fileId: string,
+    maxConnections?: number,
+    saveDir?: string,
+  ): Promise<DownloadTask> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask>('gdrive_download_file_cmd', {
+        fileId,
+        maxConnections: maxConnections ?? null,
+        saveDir: saveDir || null,
+      });
+    }
+    throw new Error('Google Drive 下載僅支援於 FluxGet 桌面版執行');
+  },
+
+  async gdriveUploadTask(taskId: string, folderId?: string): Promise<GdriveFileItem> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveFileItem>('gdrive_upload_task_cmd', {
+        taskId,
+        folderId: folderId || null,
+      });
+    }
+    throw new Error('Google Drive 上傳僅支援於 FluxGet 桌面版執行');
+  },
+
+  async gdriveUploadPaths(
+    localPaths: string[],
+    folderId?: string,
+    concurrency = 4,
+    overwrite = false,
+  ): Promise<BatchUploadResult> {
+    if (isTauriRuntime()) {
+      return invoke<BatchUploadResult>('gdrive_upload_paths_cmd', {
+        folderId: folderId || null,
+        localPaths,
+        concurrency,
+        overwrite,
+      });
+    }
+    throw new Error('Google Drive 批次多線程上傳僅支援於 FluxGet 桌面版執行');
+  },
+
+  async openDropzoneWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('open_dropzone_window');
+    }
+  },
+
+  async focusMainWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('focus_main_window');
+    }
+  },
+
+  async computeTaskHashes(taskId: string): Promise<FileHashesResult> {
+    if (isTauriRuntime()) {
+      return invoke<FileHashesResult>('compute_task_hashes_cmd', { taskId });
+    }
+    throw new Error('雜湊校驗僅支援於 FluxGet 桌面版執行');
+  },
+
+  async btProbe(source: string, torrentBase64?: string | null): Promise<TorrentProbeResult> {
+    if (isTauriRuntime()) {
+      return invoke<TorrentProbeResult>('bt_probe_cmd', {
+        source,
+        torrentBase64: torrentBase64 || null,
+      });
+    }
+    throw new Error('BT／磁力下載僅支援於 FluxGet 桌面版執行');
+  },
+
+  async btAdd(req: AddTorrentRequest): Promise<TorrentTaskSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<TorrentTaskSnapshot>('bt_add_cmd', { req });
+    }
+    throw new Error('BT／磁力下載僅支援於 FluxGet 桌面版執行');
+  },
+
+  async btList(): Promise<TorrentTaskSnapshot[]> {
+    if (isTauriRuntime()) {
+      return invoke<TorrentTaskSnapshot[]>('bt_list_cmd');
+    }
+    return [];
+  },
+
+  async btPause(id: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('bt_pause_cmd', { id });
+    }
+  },
+
+  async btResume(id: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('bt_resume_cmd', { id });
+    }
+  },
+
+  async btDelete(id: number, deleteFiles: boolean): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('bt_delete_cmd', { id, deleteFiles });
+    }
+  },
+
+  async btUpdateFiles(id: number, onlyFiles: number[]): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('bt_update_files_cmd', { id, onlyFiles });
+    }
+  },
+
+  async btGetSettings(): Promise<BtSettings> {
+    if (isTauriRuntime()) {
+      return invoke<BtSettings>('bt_get_settings_cmd');
+    }
+    return {
+      uploadLimitBps: 0,
+      downloadLimitBps: 0,
+      seedRatioLimit: 0,
+      usePublicTrackers: true,
+      customTrackers: [],
+    };
+  },
+
+  async btUpdateSettings(settings: BtSettings): Promise<BtSettings> {
+    if (isTauriRuntime()) {
+      return invoke<BtSettings>('bt_update_settings_cmd', { settings });
+    }
+    return settings;
+  },
+
+  async btOpenFolder(id: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('bt_open_folder_cmd', { id });
+    }
+  },
+
+  async webdavListProfiles(): Promise<WebDavProfile[]> {
+    if (isTauriRuntime()) {
+      return invoke<WebDavProfile[]>('webdav_list_profiles_cmd');
+    }
+    return [];
+  },
+
+  async webdavSaveProfile(profile: WebDavProfile): Promise<WebDavProfile> {
+    if (isTauriRuntime()) {
+      return invoke<WebDavProfile>('webdav_save_profile_cmd', { profile });
+    }
+    throw new Error('WebDAV 伺服器管理僅支援於 FluxGet 桌面版執行');
+  },
+
+  async webdavDeleteProfile(profileId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('webdav_delete_profile_cmd', { profileId });
+    }
+  },
+
+  async webdavTest(profile: WebDavProfile): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('webdav_test_cmd', { profile });
+    }
+    throw new Error('WebDAV 連線測試僅支援於 FluxGet 桌面版執行');
+  },
+
+  async webdavListDir(profileId: string, relPath: string): Promise<WebDavEntry[]> {
+    if (isTauriRuntime()) {
+      return invoke<WebDavEntry[]>('webdav_list_dir_cmd', { profileId, relPath });
+    }
+    return [];
+  },
+
+  async webdavDownloadFile(
+    profileId: string,
+    relPath: string,
+    filename?: string,
+    saveDir?: string,
+  ): Promise<DownloadTask> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask>('webdav_download_file_cmd', {
+        profileId,
+        relPath,
+        filename: filename || null,
+        saveDir: saveDir || null,
+      });
+    }
+    throw new Error('WebDAV 多線程下載僅支援於 FluxGet 桌面版執行');
+  },
+
+  async webdavUploadTask(profileId: string, taskId: string, remoteDir: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('webdav_upload_task_cmd', {
+        profileId,
+        taskId,
+        remoteDir,
+      });
+    }
+    throw new Error('WebDAV 上傳備份僅支援於 FluxGet 桌面版執行');
+  },
+
+  async webdavUploadPaths(
+    profileId: string,
+    remoteDir: string,
+    localPaths: string[],
+    concurrency = 6,
+    overwrite = false,
+  ): Promise<BatchUploadResult> {
+    if (isTauriRuntime()) {
+      return invoke<BatchUploadResult>('webdav_upload_paths_cmd', {
+        profileId,
+        remoteDir,
+        localPaths,
+        concurrency,
+        overwrite,
+      });
+    }
+    throw new Error('WebDAV 多線程快速上傳僅支援於 FluxGet 桌面版執行');
+  },
+
+  async getWebdavUploadProgress(): Promise<WebDavUploadProgress> {
+    if (isTauriRuntime()) {
+      return invoke<WebDavUploadProgress>('get_webdav_upload_progress_cmd');
+    }
+    return {
+      uploading: false,
+      filename: '',
+      uploadedBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+      speedBps: 0,
+    };
+  },
+
+  async listUploadRecords(): Promise<UploadRecord[]> {
+    if (isTauriRuntime()) {
+      return invoke<UploadRecord[]>('list_upload_records_cmd');
+    }
+    return [];
+  },
+
+  async deleteUploadRecord(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_upload_record_cmd', { id });
+    }
+  },
+
+  async clearFinishedUploadRecords(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('clear_finished_upload_records_cmd');
+    }
+  },
+
+  async retryUploadRecord(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('retry_upload_record_cmd', { id });
+    }
+  },
+
+  async browseUploadTarget(key: string, path = ''): Promise<BrowseUploadTargetResult> {
+    if (isTauriRuntime()) {
+      return invoke<BrowseUploadTargetResult>('browse_upload_target_cmd', { key, path });
+    }
+    throw new Error('僅支援於桌面端瀏覽目標資料夾');
+  },
+
+  async createUploadFolder(key: string, parentPath: string, folderName: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('create_upload_folder_cmd', { key, parentPath, folderName });
+    }
+    throw new Error('僅支援於桌面端建立資料夾');
+  },
+
+  async getDiskSpaceInfo(path?: string): Promise<DiskSpaceInfo> {
+    if (isTauriRuntime()) {
+      return invoke<DiskSpaceInfo>('get_disk_space_info_cmd', { path: path || null });
+    }
+    return { path: path ?? '', freeBytes: null, lowSpace: false };
+  },
+
+  async exportBackupBundle(passphrase?: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('export_backup_bundle_cmd', {
+        passphrase: passphrase || null,
+      });
+    }
+    throw new Error('備份匯出僅支援於 FluxGet 桌面版執行');
+  },
+
+  async importBackupBundle(
+    rawJson: string,
+    passphrase?: string,
+  ): Promise<BackupImportSummary> {
+    if (isTauriRuntime()) {
+      return invoke<BackupImportSummary>('import_backup_bundle_cmd', {
+        rawJson,
+        passphrase: passphrase || null,
+      });
+    }
+    throw new Error('備份還原僅支援於 FluxGet 桌面版執行');
+  },
+
+  async checkAppUpdate(manifestUrl?: string): Promise<AppUpdateInfo> {
+    if (isTauriRuntime()) {
+      return invoke<AppUpdateInfo>('check_app_update_cmd', {
+        manifestUrl: manifestUrl || null,
+      });
+    }
+    return {
+      currentVersion: '0.2.0',
+      latestVersion: '0.2.0',
+      hasUpdate: false,
+      releaseUrl: '',
+      notes: '',
+    };
+  },
+
+  async rcloneStatus(): Promise<RcloneDriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<RcloneDriveStatus>('rclone_status_cmd');
+    }
+    return {
+      installed: false,
+      version: null,
+      authorized: false,
+      running: false,
+      myDrivePort: 0,
+      sharedPort: 0,
+      myDriveProfileId: 'rclone-gdrive-mydrive',
+      sharedProfileId: 'rclone-gdrive-shared',
+    };
+  },
+
+  async rcloneInstall(): Promise<RcloneDriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<RcloneDriveStatus>('rclone_install_cmd');
+    }
+    throw new Error('Rclone 安裝僅支援於 FluxGet 桌面版執行');
+  },
+
+  async rcloneAuthorize(): Promise<RcloneDriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<RcloneDriveStatus>('rclone_authorize_cmd');
+    }
+    throw new Error('Rclone Google 授權僅支援於 FluxGet 桌面版執行');
+  },
+
+  async rcloneStart(): Promise<RcloneDriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<RcloneDriveStatus>('rclone_start_cmd');
+    }
+    throw new Error('Rclone 橋接僅支援於 FluxGet 桌面版執行');
+  },
+
+  async rcloneStop(): Promise<RcloneDriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<RcloneDriveStatus>('rclone_stop_cmd');
+    }
+    return this.rcloneStatus();
+  },
+
+  async rcloneLogout(): Promise<RcloneDriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<RcloneDriveStatus>('rclone_logout_cmd');
+    }
+    return this.rcloneStatus();
+  },
+
+  async gdriveExpandFolder(urlOrId: string): Promise<GdriveFolderExpandResult> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveFolderExpandResult>('gdrive_expand_folder_cmd', { urlOrId });
+    }
+    throw new Error('Google Drive 資料夾展開僅支援於 FluxGet 桌面版執行');
+  },
+
+  async takePendingTorrentFile(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>('take_pending_torrent_file_cmd');
+    }
+    return null;
+  },
+
+  async readTorrentFileBase64(path: string): Promise<{ filename: string; base64: string }> {
+    if (isTauriRuntime()) {
+      return invoke<{ filename: string; base64: string }>('read_torrent_file_base64_cmd', { path });
+    }
+    throw new Error('本機種子檔案讀取僅支援於 FluxGet 桌面版執行');
+  },
+
+  async checkTorrentAssociation(): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('check_torrent_association_cmd');
+    }
+    return false;
+  },
+
+  async registerTorrentAssociation(): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('register_torrent_association_cmd');
+    }
+    throw new Error('Windows 檔案關聯設定僅支援於 FluxGet 桌面版執行');
+  },
+
+  subscribeTelemetry(
+    onSnapshot: (snap: TelemetrySnapshot) => void,
+    getInspectedId: () => string | null,
+    onConnectChange?: (connected: boolean) => void,
+  ): () => void {
+    let disposed = false;
+
+    if (isTauriRuntime()) {
+      const channel = new Channel<TelemetrySnapshot>();
+      channel.onmessage = (snap) => {
+        if (!disposed) onSnapshot(snap);
+      };
+      onConnectChange?.(true);
+      invoke('subscribe_telemetry', { channel }).catch(() => {
+        onConnectChange?.(false);
+      });
+      return () => {
+        disposed = true;
+      };
+    }
+
+    let reconnectTimer: number | null = null;
+    const connect = () => {
+      if (disposed) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${window.location.host}/ws/telemetry`;
+      const ws = new WebSocket(wsUrl);
+      activeWs = ws;
+
+      ws.onopen = () => {
+        onConnectChange?.(true);
+        const curInspect = getInspectedId();
+        if (curInspect) {
+          ws.send(JSON.stringify({ inspectTaskId: curInspect }));
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        if (disposed) return;
+        try {
+          const snap = JSON.parse(ev.data as string) as TelemetrySnapshot;
+          onSnapshot(snap);
+        } catch {
+          // ignore malformed frame
+        }
+      };
+
+      ws.onclose = () => {
+        if (activeWs === ws) activeWs = null;
+        onConnectChange?.(false);
+        if (!disposed) {
+          reconnectTimer = window.setTimeout(connect, 1200);
+        }
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (activeWs) {
+        activeWs.close();
+        activeWs = null;
+      }
+    };
+  },
+};
+
+export function isMagnetOrTorrentUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (s.toLowerCase().startsWith('magnet:?')) return true;
+  if (/^[0-9a-fA-F]{40}$/.test(s)) return true;
+  return /\.torrent(\?|$)/i.test(s);
+}

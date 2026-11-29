@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fluxget-core",
+    "crates/fluxget-daemon",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["FluxGet Team"]
+
+[workspace.dependencies]
+tokio = { version = "1.43", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.12", features = ["v4", "serde"] }
+futures-util = "0.3"
+bytes = "1.9"
+sha2 = "0.10"
+hex = "0.4"
+url = "2.5"
+percent-encoding = "2.3"
+parking_lot = "0.12"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls-native-roots",
+    "rustls-tls-webpki-roots",
+    "stream",
+    "gzip",
+    "brotli",
+    "json",
+    "http2",
+] }
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower-http = { version = "0.6", features = ["cors"] }
+dirs = "6.0"
+base64 = "0.22"
+librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }

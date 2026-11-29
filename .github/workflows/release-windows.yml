@@ -1,0 +1,50 @@
+name: Build FluxGet Windows 10/11 Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Rust stable toolchain (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust Core Engine unit & integration tests
+        run: cargo test -p fluxget-core
+
+      - name: Build Native Messaging Host binary
+        run: cargo build --release -p fluxget-daemon --bin fluxget-native-host
+
+      - name: Build Tauri v2 Windows 10/11 NSIS & MSI Installers
+        run: npx tauri build
+
+      - name: Upload Windows Installer Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FluxGet-Windows-x64-Installers
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+            target/release/fluxget-native-host.exe
+            browser-extension/**

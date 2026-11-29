@@ -1,0 +1,29 @@
+[package]
+name = "fluxget-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "FluxGet (極流下載器) — High-speed multi-threaded download manager for Windows 11 & Windows 10"
+
+[lib]
+name = "fluxget_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+fluxget-core = { path = "../crates/fluxget-core" }
+tauri = { version = "2.2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2.2"
+tauri-plugin-shell = "2.2"
+tauri-plugin-autostart = "2.2"
+tauri-plugin-single-instance = "2.2"
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

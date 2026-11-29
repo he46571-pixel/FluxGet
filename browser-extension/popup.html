@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <title>FluxGet 擴充面板</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 14px;
+        width: 340px;
+        background: #0c121e;
+        color: #f1f5f9;
+        font-family: 'Segoe UI Variable', 'Microsoft JhengHei UI', sans-serif;
+        font-size: 13px;
+      }
+      .hdr {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      }
+      .title {
+        font-weight: 700;
+        font-size: 14px;
+        color: #38bdf8;
+      }
+      .pill {
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 99px;
+        background: rgba(16, 185, 129, 0.16);
+        color: #10b981;
+      }
+      .pill.off {
+        background: rgba(239, 68, 68, 0.16);
+        color: #ef4444;
+      }
+      .btn-parse {
+        width: 100%;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+        border-radius: 7px;
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        background: rgba(14, 165, 233, 0.2);
+        color: #7dd3fc;
+        font-weight: 600;
+        font-size: 12.5px;
+        cursor: pointer;
+        text-align: center;
+      }
+      .btn-parse:hover {
+        background: rgba(14, 165, 233, 0.34);
+        color: #ffffff;
+      }
+      .section-label {
+        font-size: 11px;
+        color: #94a3b8;
+        margin: 8px 0 6px;
+        font-weight: 600;
+      }
+      .stream-list {
+        max-height: 165px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .stream-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: #141c2c;
+        border: 1px solid rgba(148, 163, 184, 0.16);
+      }
+      .stream-meta {
+        min-width: 0;
+        flex: 1;
+      }
+      .stream-name {
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .stream-sub {
+        font-size: 10.5px;
+        color: #94a3b8;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .btn-mini {
+        padding: 4px 8px;
+        border-radius: 5px;
+        border: none;
+        background: #0ea5e9;
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 9px;
+      }
+      input[type='number'] {
+        width: 72px;
+        padding: 4px 6px;
+        border-radius: 5px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: #141c2c;
+        color: #f1f5f9;
+      }
+      .hint {
+        font-size: 11px;
+        color: #64748b;
+        margin-top: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="hdr">
+      <span class="title">⚡ FluxGet 極流下載器</span>
+      <span id="bridgeStatus" class="pill">偵測中...</span>
+    </div>
+
+    <button id="parsePageBtn" class="btn-parse" type="button">
+      🎬 解析目前分頁影音 (YouTube / 平台 / 4K / MP3)
+    </button>
+
+    <div class="section-label">本頁嗅探到的影音串流</div>
+    <div id="streamList" class="stream-list">
+      <div class="hint">尚無偵測到串流（播放網頁影片後會自動出現在此）</div>
+    </div>
+
+    <div class="row">
+      <label for="enabledToggle">自動接管瀏覽器大檔案下載</label>
+      <input id="enabledToggle" type="checkbox" checked />
+    </div>
+    <div class="row">
+      <label for="floatingToggle">顯示網頁「下載此影片」懸浮按鈕</label>
+      <input id="floatingToggle" type="checkbox" checked />
+    </div>
+    <div class="row">
+      <label for="muteHostToggle">在此網站停用懸浮下載按鈕</label>
+      <input id="muteHostToggle" type="checkbox" />
+    </div>
+    <div class="row">
+      <label for="minSizeInput">自動接管門檻 (MB)</label>
+      <input id="minSizeInput" type="number" min="0" step="1" value="2" />
+    </div>
+    <div class="row">
+      <label for="threadsInput">預設下載線程 (1~64)</label>
+      <input id="threadsInput" type="number" min="1" max="64" value="16" />
+    </div>
+    <div id="msgLine" class="hint"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>

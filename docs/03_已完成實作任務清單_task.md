@@ -1,0 +1,24 @@
+# FluxGet（極流下載器）實作任務清單
+
+- [x] 更新系統設計規劃書（補入 `1～64` 線程設定、階梯式升檔與四道防封鎖保護機制）
+- [x] **里程碑 1：專案工作區與 Rust 核心下載引擎（`crates/fluxget-core`）**
+  - [x] 建立 Cargo Workspace 與前端 Vite + React 19 + TypeScript 專案骨架
+  - [x] 實作 Windows 10/11 專屬平台層與跨平台隨機寫入磁碟層（NTFS `FSCTL_SET_SPARSE` + `seek_write` + 256KB 緩衝區）
+  - [x] 實作 SQLite（WAL 模式）任務、分段斷點狀態與系統設定持久化模組
+  - [x] 實作雙層 Token Bucket 限速器（全域限速 ＋ 單任務限速）與單網域連線池（`HostPool`）
+  - [x] 實作 URL 探測器（`GET bytes=0-0`、RFC 5987 檔名解析、Windows 非法字元過濾、`ETag` 提取）
+  - [x] 實作 `1～64` 線程動態工作竊取協調器（`AtomicU64` 無縫對半切分、階梯式平滑升檔、`429/503` 自動降檔防封鎖、SHA-256 校驗）
+  - [x] 撰寫並執行真實本地 HTTP Range 伺服器整合測試（驗證多線程併發、慢速連線動態切分、429 自動降檔與斷點續傳）
+- [x] **里程碑 2：Tauri v2 桌面殼層與即時遙測橋接（`src-tauri` + 本地預覽 Daemon）**
+  - [x] 實作 Tauri v2 Commands、10Hz Telemetry Channel、系統匣（System Tray）、工作列進度條與 Win11 Mica / Win10 自動降級
+  - [x] 實作本機 RPC / WebSocket 橋接器（支援瀏覽器擴充功能投遞任務與開發環境即時互動預覽，內建高速測試檔模擬端點）
+  - [x] 安裝 MinGW 工具鏈並執行 `cargo check --target x86_64-pc-windows-gnu` 驗證 Windows 10/11 原生 API 零錯誤編譯
+- [x] **里程碑 3：React 19 雙模式桌面 UI 與進階線程監控器（`src/`）**
+  - [x] 建立 Windows 11 Fluent 設計系統（Vanilla CSS Tokens、深淺色主題、`tabular-nums` 數值對齊）
+  - [x] 實作雙檢視主畫面：**基本卡片檢視（`BasicCardListView`）** 與 **進階 IDM 高密度表格檢視（`ProDataTableView`）**
+  - [x] 實作 **進階即時監控器（`TaskInspectorPanel`）**：`<canvas>` 動態分段位元組地圖、60 秒速度曲線、`#1~#64` 逐線程狀態表、HTTP 協定與防封鎖日誌
+  - [x] 實作新增下載彈窗（即時探測大小與續傳支援、1～64 線程滑桿與防封鎖警示、自訂 Cookie/Referer、一鍵測速範例）與全域設定視窗
+- [x] **里程碑 4：Chrome / Edge 自動接管擴充功能與 Windows 打包配置**
+  - [x] 實作 Manifest V3 瀏覽器擴充功能（`browser-extension/`，攔截下載並自動攜帶 Cookie / Referer）
+  - [x] 配置 `tauri.conf.json`（NSIS 繁體中文安裝包 + Win10 WebView2 Bootstrapper）與 GitHub Actions 自動建置腳本
+  - [x] 執行前端型別檢查、建置驗證與完整端對端下載測試
