@@ -122,3 +122,31 @@ npx tauri build --no-bundle  # 僅產出免安裝版 FluxGet.exe
 
 - 所有個人設定、下載／上傳歷史資料庫（`fluxget.sqlite3`）、WebDAV / SMB 連線帳密（經 **Windows DPAPI** 綁定目前系統使用者加密）與 Rclone / Google Drive 授權皆獨立儲存於 **`%LOCALAPPDATA%\FluxGet`**。
 - 編譯出的可攜式程式資料夾本身**不包含任何個人隱私或帳號資料**，可安全複製至其他電腦或分享使用。
+
+---
+
+## ⚖️ 免責聲明 / Legal Disclaimer
+
+> **[繁體中文]**
+>
+> 本軟體（FluxGet 極流下載器）為個人開源專案，**僅供技術交流與學習用途**。
+>
+> - 本軟體設計上支援下載使用者**個人合法擁有版權、Creative Commons（CC）授權、或經原始發布者明確公開授權**之檔案；**不得**用於下載、散佈或儲存受著作權保護且未經授權之內容。
+> - 使用者須自行遵守**所在地法律法規**（包含但不限於著作權法、電腦處理個人資料保護法）及各目標網站之**服務條款（Terms of Service）**，因使用本軟體所產生之任何法律責任，概由使用者自行承擔，開發者不負任何連帶責任。
+> - 本軟體以「**現狀（AS IS）**」提供，不對下載速度、成功率、資料完整性或任何特定用途之適用性作出保證；因使用本軟體造成之任何直接或間接損失，開發者概不負責。
+> - 本專案與 Google、Microsoft、Cloudflare、及任何第三方雲端服務供應商**無從屬、贊助或合作關係**；相關商標歸各原廠所有。
+
+---
+
+> **[English Summary]**
+>
+> FluxGet is an open-source personal project provided for **educational and technical reference purposes only**.
+>
+> - This software is intended solely for downloading files that you **legally own, hold a valid license for, or that are explicitly released under a permissive license** (e.g., Creative Commons, public domain). It must **not** be used to download, copy, or distribute copyright-protected material without authorization.
+> - You are solely responsible for complying with **all applicable local laws and regulations** (including but not limited to copyright law and data protection regulations) and the **Terms of Service** of any website you access. The developer assumes **no liability** for any legal consequences arising from your use of this software.
+> - This software is provided **"AS IS"** without warranty of any kind, express or implied. The developer shall not be liable for any direct or indirect damages resulting from the use or inability to use this software.
+> - This project is **not affiliated with, endorsed by, or sponsored by** Google, Microsoft, Cloudflare, or any other third-party service provider. All trademarks belong to their respective owners.
+
+---
+
+*最後更新 Last Updated：2026-11-29*
