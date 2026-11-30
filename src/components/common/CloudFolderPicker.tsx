@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowUp, Folder, FolderPlus, Loader2, RefreshCw } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowUp, Folder, FolderPlus, Loader2 } from 'lucide-react';
+import { useRemoteBrowser } from '../../hooks/useRemoteBrowser';
 import { fluxClient } from '../../ipc/client';
-import type { BrowseUploadFolderItem } from '../../ipc/types';
+import type { RemoteTargetKind } from '../../ipc/types';
+import { RemoteSortSearchBar } from './RemoteSortSearchBar';
 
 interface CloudFolderPickerProps {
   targetKey: string;
@@ -9,77 +11,91 @@ interface CloudFolderPickerProps {
   onSelect: (path: string) => void;
 }
 
+function parseTargetKey(targetKey: string): {
+  targetKind: RemoteTargetKind;
+  profileId: string | null;
+} {
+  if (targetKey === 'gdrive') {
+    return { targetKind: 'gdrive', profileId: null };
+  }
+  if (targetKey.startsWith('webdav:')) {
+    return { targetKind: 'webdav', profileId: targetKey.slice(7) || null };
+  }
+  if (targetKey.startsWith('smb:')) {
+    return { targetKind: 'smb', profileId: targetKey.slice(4) || null };
+  }
+  if (targetKey === 'local' || targetKey.startsWith('local:')) {
+    return {
+      targetKind: 'local',
+      profileId: targetKey.startsWith('local:') ? targetKey.slice(6) || null : null,
+    };
+  }
+  return { targetKind: 'local', profileId: null };
+}
+
 export const CloudFolderPicker: React.FC<CloudFolderPickerProps> = ({
   targetKey,
   value,
   onSelect,
 }) => {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [currentPath, setCurrentPath] = useState('');
-  const [currentLabel, setCurrentLabel] = useState('');
-  const [parentPath, setParentPath] = useState<string | null>(null);
-  const [canGoUp, setCanGoUp] = useState(false);
-  const [folders, setFolders] = useState<BrowseUploadFolderItem[]>([]);
+  const { targetKind, profileId } = parseTargetKey(targetKey);
+  const browser = useRemoteBrowser({
+    targetKind,
+    profileId,
+    initialPath: value || (targetKind === 'gdrive' ? 'root' : ''),
+    onlyFolders: true,
+    pageSize: 100,
+    autoLoad: false,
+  });
+
   const [creating, setCreating] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [creatingBusy, setCreatingBusy] = useState(false);
 
-  const loadDir = useCallback(
-    async (pathToLoad: string, syncSelection = false) => {
-      if (!targetKey) return;
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await fluxClient.browseUploadTarget(targetKey, pathToLoad);
-        setCurrentPath(res.currentPath ?? '');
-        setCurrentLabel(res.currentLabel || res.currentPath || '/');
-        setParentPath(res.parentPath ?? null);
-        setCanGoUp(Boolean(res.canGoUp));
-        setFolders(Array.isArray(res.folders) ? res.folders : []);
-        if (syncSelection && res.currentPath !== undefined) {
-          onSelect(res.currentPath);
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        setFolders([]);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [targetKey, onSelect],
-  );
+  const { loadInitial } = browser;
+  const initialValueRef = React.useRef(value);
+  useEffect(() => {
+    initialValueRef.current = value;
+  }, [value]);
 
   useEffect(() => {
-    if (!targetKey) {
-      setFolders([]);
-      setError(null);
-      return;
-    }
-    void loadDir(value || '', false);
-  }, [targetKey]);
+    if (!targetKey) return;
+    const { targetKind: kind, profileId: pid } = parseTargetKey(targetKey);
+    const startPath = initialValueRef.current || (kind === 'gdrive' ? 'root' : '');
+    void loadInitial(false, {
+      targetKind: kind,
+      profileId: pid,
+      folderIdOrPath: startPath,
+      onlyFolders: true,
+    });
+  }, [targetKey, loadInitial]);
 
   const handleCreateFolder = async () => {
     const trimmed = newFolderName.trim();
     if (!trimmed || !targetKey) return;
-    setLoading(true);
-    setError(null);
+    setCreatingBusy(true);
+    browser.setError(null);
     try {
-      const created = await fluxClient.createUploadFolder(targetKey, currentPath, trimmed);
+      const created = await fluxClient.createUploadFolder(targetKey, browser.currentPath, trimmed);
       setNewFolderName('');
       setCreating(false);
       if (created) {
         onSelect(created);
-        await loadDir(created, false);
+        await browser.loadInitial(true, { folderIdOrPath: created });
       } else {
-        await loadDir(currentPath, false);
+        await browser.loadInitial(true);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setLoading(false);
+      browser.setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingBusy(false);
     }
   };
 
   if (!targetKey) return null;
+
+  const folders = browser.items.filter((it) => it.isFolder);
+  const busy = browser.loading || creatingBusy;
 
   return (
     <div
@@ -92,7 +108,15 @@ export const CloudFolderPicker: React.FC<CloudFolderPickerProps> = ({
         gap: '6px',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '6px',
+          flexWrap: 'wrap',
+        }}
+      >
         <div
           className="mono"
           style={{
@@ -104,34 +128,29 @@ export const CloudFolderPicker: React.FC<CloudFolderPickerProps> = ({
             flex: 1,
             minWidth: 0,
           }}
-          title={currentPath || '/'}
+          title={browser.currentPath || '/'}
         >
-          📂 {currentLabel || currentPath || '/'}
+          📂 {browser.currentLabel || browser.currentPath || '/'}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
           <button
             type="button"
-            className="btn-secondary"
-            style={{ fontSize: '11px', padding: '3px 7px' }}
-            disabled={loading || !canGoUp || parentPath === null}
-            onClick={() => parentPath !== null && void loadDir(parentPath, true)}
+            className="btn"
+            style={{ height: '26px', fontSize: '11px', padding: '0 8px' }}
+            disabled={busy || !browser.canGoUp || browser.parentPath === null}
+            onClick={() => {
+              if (browser.parentPath !== null) {
+                onSelect(browser.parentPath);
+                void browser.navigateTo(browser.parentPath);
+              }
+            }}
           >
             <ArrowUp size={12} /> 上一層
           </button>
           <button
             type="button"
-            className="btn-secondary"
-            style={{ fontSize: '11px', padding: '3px 7px' }}
-            disabled={loading}
-            onClick={() => void loadDir(currentPath, false)}
-            title="重新偵測遠端資料夾"
-          >
-            <RefreshCw size={12} />
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
-            style={{ fontSize: '11px', padding: '3px 7px' }}
+            className="btn"
+            style={{ height: '26px', fontSize: '11px', padding: '0 8px' }}
             onClick={() => setCreating((v) => !v)}
           >
             <FolderPlus size={12} /> 新建
@@ -139,12 +158,22 @@ export const CloudFolderPicker: React.FC<CloudFolderPickerProps> = ({
         </div>
       </div>
 
+      <RemoteSortSearchBar
+        compact
+        allowScopes={false}
+        showSizeDateFilters={false}
+        query={browser.query}
+        onChange={browser.setQueryPatch}
+        onRefresh={() => void browser.loadInitial(true)}
+        loading={busy}
+      />
+
       {creating && (
         <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
           <input
             type="text"
             className="input-control"
-            style={{ fontSize: '12px', padding: '4px 8px', flex: 1 }}
+            style={{ fontSize: '12px', minHeight: '28px', padding: '4px 8px', flex: 1 }}
             placeholder="輸入新資料夾名稱..."
             value={newFolderName}
             onChange={(e) => setNewFolderName(e.target.value)}
@@ -157,9 +186,9 @@ export const CloudFolderPicker: React.FC<CloudFolderPickerProps> = ({
           />
           <button
             type="button"
-            className="btn-primary"
-            style={{ fontSize: '11.5px', padding: '4px 10px' }}
-            disabled={loading || !newFolderName.trim()}
+            className="btn btn-primary"
+            style={{ height: '28px', fontSize: '11.5px', padding: '0 10px' }}
+            disabled={busy || !newFolderName.trim()}
             onClick={() => void handleCreateFolder()}
           >
             建立
@@ -167,53 +196,81 @@ export const CloudFolderPicker: React.FC<CloudFolderPickerProps> = ({
         </div>
       )}
 
-      {loading ? (
-        <div className="muted" style={{ fontSize: '11.5px', display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 0' }}>
-          <Loader2 size={12} className="spin" /> 正在自動偵測遠端現有資料夾...
-        </div>
-      ) : error ? (
-        <div style={{ fontSize: '11.5px', color: 'var(--status-danger)' }}>
-          無法列舉資料夾：{error}
-        </div>
-      ) : folders.length === 0 ? (
-        <div className="muted" style={{ fontSize: '11.5px', padding: '2px 0' }}>
-          （此目錄無子資料夾，將直接存入目前目錄）
-        </div>
-      ) : (
+      {browser.loading ? (
         <div
+          className="muted"
           style={{
+            fontSize: '11.5px',
             display: 'flex',
-            flexWrap: 'wrap',
-            gap: '5px',
-            maxHeight: '118px',
-            overflowY: 'auto',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '4px 0',
+            color: 'var(--text-muted)',
           }}
         >
-          {folders.map((f) => {
-            const isSelected = value === f.path;
-            return (
-              <button
-                key={f.path}
-                type="button"
-                className="btn-secondary"
-                style={{
-                  fontSize: '11.5px',
-                  padding: '4px 9px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  borderColor: isSelected ? 'var(--accent-color)' : undefined,
-                  background: isSelected ? 'var(--accent-soft)' : undefined,
-                  color: isSelected ? 'var(--accent-text)' : undefined,
-                }}
-                title={`點此進入並選取「${f.name}」`}
-                onClick={() => void loadDir(f.path, true)}
-              >
-                <Folder size={12} />
-                <span>{f.name}</span>
-              </button>
-            );
-          })}
+          <Loader2 size={12} className="spin" /> 正在自動偵測遠端現有資料夾...
+        </div>
+      ) : browser.error ? (
+        <div style={{ fontSize: '11.5px', color: 'var(--status-danger)' }}>
+          無法列舉資料夾：{browser.error}
+        </div>
+      ) : folders.length === 0 ? (
+        <div style={{ fontSize: '11.5px', padding: '2px 0', color: 'var(--text-muted)' }}>
+          （此目錄無符合的子資料夾，將直接存入目前目錄）
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gap: '6px' }}>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '5px',
+              maxHeight: '118px',
+              overflowY: 'auto',
+            }}
+          >
+            {folders.map((f) => {
+              const targetVal = targetKind === 'gdrive' ? f.id : f.path;
+              const isSelected = value === targetVal || value === f.path;
+              return (
+                <button
+                  key={f.id || f.path}
+                  type="button"
+                  className="btn"
+                  style={{
+                    height: '26px',
+                    fontSize: '11.5px',
+                    padding: '0 9px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    borderColor: isSelected ? 'var(--accent-primary)' : undefined,
+                    background: isSelected ? 'var(--accent-soft)' : undefined,
+                    color: isSelected ? 'var(--accent-text)' : undefined,
+                  }}
+                  title={`點此進入並選取「${f.name}」`}
+                  onClick={() => {
+                    onSelect(targetVal);
+                    void browser.navigateTo(targetVal);
+                  }}
+                >
+                  <Folder size={12} />
+                  <span>{f.name}</span>
+                </button>
+              );
+            })}
+          </div>
+          {browser.hasMore && (
+            <button
+              type="button"
+              className="btn"
+              style={{ height: '24px', fontSize: '11px', justifySelf: 'start' }}
+              disabled={browser.loadingMore}
+              onClick={() => void browser.loadMore()}
+            >
+              {browser.loadingMore ? '載入更多中...' : '載入更多資料夾'}
+            </button>
+          )}
         </div>
       )}
     </div>

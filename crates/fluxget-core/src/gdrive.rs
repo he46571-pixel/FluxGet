@@ -1,19 +1,24 @@
 use crate::models::BatchUploadResult;
 use crate::probe::build_http_client;
-use crate::webdav::WebDavUploadProgress;
+use crate::remote_browse::{
+    extract_extension, GoogleDocExportOption, RemoteBrowseItem, RemoteMatchMode, RemoteSearchScope,
+    RemoteSortDir, RemoteSortField,
+};
+use crate::webdav::{parse_webdav_date_ms, WebDavUploadProgress};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use parking_lot::RwLock;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use url::Url;
 
 const CONFIG_FILE: &str = "gdrive_config.json";
@@ -475,11 +480,17 @@ struct DriveRawFile {
     sha256_checksum: Option<String>,
     #[serde(rename = "modifiedTime")]
     modified_time: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    parents: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct DriveFileListResponse {
+    #[serde(default)]
     files: Vec<DriveRawFile>,
+    #[serde(rename = "nextPageToken", default)]
+    next_page_token: Option<String>,
 }
 
 impl From<DriveRawFile> for GdriveFileItem {
@@ -498,38 +509,232 @@ impl From<DriveRawFile> for GdriveFileItem {
     }
 }
 
-pub async fn list_gdrive_files(
+pub fn is_google_workspace_doc(mime_type: &str) -> bool {
+    matches!(
+        mime_type,
+        "application/vnd.google-apps.document"
+            | "application/vnd.google-apps.spreadsheet"
+            | "application/vnd.google-apps.presentation"
+            | "application/vnd.google-apps.drawing"
+    )
+}
+
+pub fn gdrive_export_options(mime_type: &str) -> Vec<GoogleDocExportOption> {
+    match mime_type {
+        "application/vnd.google-apps.document" => vec![
+            GoogleDocExportOption {
+                format: "pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                label: "PDF (.pdf)".to_string(),
+            },
+            GoogleDocExportOption {
+                format: "docx".to_string(),
+                mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    .to_string(),
+                label: "Word (.docx)".to_string(),
+            },
+            GoogleDocExportOption {
+                format: "txt".to_string(),
+                mime_type: "text/plain".to_string(),
+                label: "Plain Text (.txt)".to_string(),
+            },
+        ],
+        "application/vnd.google-apps.spreadsheet" => vec![
+            GoogleDocExportOption {
+                format: "xlsx".to_string(),
+                mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    .to_string(),
+                label: "Excel (.xlsx)".to_string(),
+            },
+            GoogleDocExportOption {
+                format: "pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                label: "PDF (.pdf)".to_string(),
+            },
+            GoogleDocExportOption {
+                format: "csv".to_string(),
+                mime_type: "text/csv".to_string(),
+                label: "CSV (.csv)".to_string(),
+            },
+        ],
+        "application/vnd.google-apps.presentation" => vec![
+            GoogleDocExportOption {
+                format: "pptx".to_string(),
+                mime_type:
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                        .to_string(),
+                label: "PowerPoint (.pptx)".to_string(),
+            },
+            GoogleDocExportOption {
+                format: "pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                label: "PDF (.pdf)".to_string(),
+            },
+        ],
+        "application/vnd.google-apps.drawing" => vec![
+            GoogleDocExportOption {
+                format: "png".to_string(),
+                mime_type: "image/png".to_string(),
+                label: "PNG (.png)".to_string(),
+            },
+            GoogleDocExportOption {
+                format: "svg".to_string(),
+                mime_type: "image/svg+xml".to_string(),
+                label: "SVG (.svg)".to_string(),
+            },
+            GoogleDocExportOption {
+                format: "pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                label: "PDF (.pdf)".to_string(),
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+pub fn resolve_gdrive_export_target(
+    mime_type: &str,
+    requested_format: Option<&str>,
+) -> Option<GoogleDocExportOption> {
+    let options = gdrive_export_options(mime_type);
+    if options.is_empty() {
+        return None;
+    }
+    let fmt = requested_format
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("pdf")
+        .to_ascii_lowercase();
+    options
+        .iter()
+        .find(|o| o.format == fmt)
+        .cloned()
+        .or_else(|| options.iter().find(|o| o.format == "pdf").cloned())
+        .or_else(|| options.into_iter().next())
+}
+
+pub fn gdrive_export_url(file_id: &str, export_mime: &str) -> String {
+    let encoded = utf8_percent_encode(export_mime, NON_ALPHANUMERIC).to_string();
+    format!("https://www.googleapis.com/drive/v3/files/{file_id}/export?mimeType={encoded}")
+}
+
+pub fn gdrive_order_by(sort_by: RemoteSortField, sort_dir: RemoteSortDir) -> &'static str {
+    match (sort_by, sort_dir) {
+        (RemoteSortField::Name, RemoteSortDir::Asc) => "folder,name",
+        (RemoteSortField::Name, RemoteSortDir::Desc) => "folder,name desc",
+        (RemoteSortField::ModifiedTime, RemoteSortDir::Asc) => "folder,modifiedTime",
+        (RemoteSortField::ModifiedTime, RemoteSortDir::Desc) => "folder,modifiedTime desc",
+        (RemoteSortField::Size, RemoteSortDir::Asc) => "folder,quotaBytesUsed",
+        (RemoteSortField::Size, RemoteSortDir::Desc) => "folder,quotaBytesUsed desc",
+        (RemoteSortField::Ext, _) => "folder,name",
+    }
+}
+
+pub fn build_gdrive_list_query(
+    folder_id: Option<&str>,
+    search: Option<&str>,
+    scope: RemoteSearchScope,
+    match_mode: RemoteMatchMode,
+) -> String {
+    let parent = folder_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("root");
+    let kw_opt = search.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut clauses = Vec::new();
+    match scope {
+        RemoteSearchScope::Global => {}
+        RemoteSearchScope::CurrentDir | RemoteSearchScope::Recursive => {
+            if parent == "sharedWithMe" {
+                clauses.push("sharedWithMe = true".to_string());
+            } else {
+                let escaped_parent = parent.replace('\'', "\\'");
+                clauses.push(format!("'{escaped_parent}' in parents"));
+            }
+        }
+    }
+    clauses.push("trashed = false".to_string());
+    if let Some(kw) = kw_opt {
+        if match_mode == RemoteMatchMode::Contains {
+            let escaped = kw.replace('\\', "\\\\").replace('\'', "\\'");
+            clauses.push(format!("name contains '{escaped}'"));
+        }
+    }
+    clauses.join(" and ")
+}
+
+pub fn gdrive_item_to_remote_browse_item(
+    item: GdriveFileItem,
+    parent_path: &str,
+) -> RemoteBrowseItem {
+    let ext = extract_extension(&item.name, item.is_folder);
+    let modified_epoch_ms = item
+        .modified_time
+        .as_deref()
+        .and_then(parse_webdav_date_ms);
+    let is_google_doc = is_google_workspace_doc(&item.mime_type);
+    let export_formats = if is_google_doc {
+        gdrive_export_options(&item.mime_type)
+    } else {
+        Vec::new()
+    };
+    let path = if parent_path.trim().is_empty() || parent_path == "root" {
+        format!("/{}", item.name)
+    } else {
+        format!("{}/{}", parent_path.trim_end_matches('/'), item.name)
+    };
+    RemoteBrowseItem {
+        id: item.id,
+        name: item.name,
+        path,
+        ext,
+        is_folder: item.is_folder,
+        size: item.size,
+        mime_type: Some(item.mime_type),
+        modified_time: item.modified_time,
+        modified_epoch_ms,
+        md5_checksum: item.md5_checksum,
+        sha256_checksum: item.sha256_checksum,
+        is_google_doc,
+        export_formats,
+        full_url: None,
+    }
+}
+
+pub async fn list_gdrive_files_paged(
     data_dir: &Path,
     folder_id: Option<&str>,
     search: Option<&str>,
+    scope: RemoteSearchScope,
+    match_mode: RemoteMatchMode,
+    order_by: &str,
+    page_token: Option<&str>,
+    page_size: Option<u32>,
     _system_proxy: Option<&str>,
-) -> Result<Vec<GdriveFileItem>> {
+) -> Result<(Vec<GdriveFileItem>, Option<String>)> {
     let token = ensure_fresh_access_token(data_dir, _system_proxy).await?;
     let client = build_http_client()?;
 
-    let q = if let Some(kw) = search.map(str::trim).filter(|s| !s.is_empty()) {
-        let escaped = kw.replace('\'', "\\'");
-        format!("trashed = false and name contains '{escaped}'")
-    } else {
-        let parent = folder_id.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("root");
-        if parent == "sharedWithMe" {
-            "sharedWithMe = true and trashed = false".to_string()
-        } else {
-            format!("'{parent}' in parents and trashed = false")
-        }
-    };
+    let q = build_gdrive_list_query(folder_id, search, scope, match_mode);
+    let size_str = page_size.unwrap_or(100).clamp(1, 1000).to_string();
 
     let mut url = Url::parse("https://www.googleapis.com/drive/v3/files")?;
-    url.query_pairs_mut()
-        .append_pair("q", &q)
-        .append_pair("pageSize", "100")
-        .append_pair("orderBy", "folder,name")
-        .append_pair("supportsAllDrives", "true")
-        .append_pair("includeItemsFromAllDrives", "true")
-        .append_pair(
-            "fields",
-            "files(id,name,mimeType,size,md5Checksum,sha256Checksum,modifiedTime)",
-        );
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("q", &q)
+            .append_pair("pageSize", &size_str)
+            .append_pair("orderBy", order_by)
+            .append_pair("supportsAllDrives", "true")
+            .append_pair("includeItemsFromAllDrives", "true")
+            .append_pair(
+                "fields",
+                "nextPageToken,files(id,name,mimeType,size,md5Checksum,sha256Checksum,modifiedTime,parents)",
+            );
+        if let Some(pt) = page_token.map(str::trim).filter(|s| !s.is_empty()) {
+            qp.append_pair("pageToken", pt);
+        }
+    }
 
     let list_resp: DriveFileListResponse = client
         .get(url)
@@ -540,7 +745,160 @@ pub async fn list_gdrive_files(
         .json()
         .await?;
 
-    Ok(list_resp.files.into_iter().map(GdriveFileItem::from).collect())
+    Ok((
+        list_resp.files.into_iter().map(GdriveFileItem::from).collect(),
+        list_resp.next_page_token,
+    ))
+}
+
+/// Bounded concurrent BFS traversal under `folder_id` (depth <= 6, items <= 3000, Semaphore(4)).
+pub async fn browse_gdrive_recursive(
+    data_dir: &Path,
+    folder_id: Option<&str>,
+    order_by: &str,
+    max_depth: usize,
+    max_items: usize,
+    _system_proxy: Option<&str>,
+) -> Result<(Vec<(GdriveFileItem, String)>, bool)> {
+    let depth_cap = max_depth.clamp(1, 6);
+    let item_cap = max_items.clamp(1, 3000);
+    let token = ensure_fresh_access_token(data_dir, _system_proxy).await?;
+    let client = build_http_client()?;
+    let sem = Arc::new(Semaphore::new(4));
+
+    let root_id = folder_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("root")
+        .to_string();
+
+    let mut all_items: Vec<(GdriveFileItem, String)> = Vec::new();
+    let mut visited = HashSet::new();
+    visited.insert(root_id.clone());
+    let mut frontier = vec![(root_id, String::new())];
+    let mut depth = 0usize;
+    let mut truncated = false;
+
+    while !frontier.is_empty() && depth <= depth_cap {
+        let mut futs = Vec::with_capacity(frontier.len());
+        for (cur_id, rel_prefix) in frontier.drain(..) {
+            let sem_c = sem.clone();
+            let cli = client.clone();
+            let tok = token.clone();
+            let ob = order_by.to_string();
+            futs.push(async move {
+                let _permit = sem_c
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Semaphore closed"))?;
+                let q = build_gdrive_list_query(
+                    Some(&cur_id),
+                    None,
+                    RemoteSearchScope::CurrentDir,
+                    RemoteMatchMode::Contains,
+                );
+                let mut collected = Vec::new();
+                let mut pt: Option<String> = None;
+                for _page in 0..10 {
+                    let mut url = Url::parse("https://www.googleapis.com/drive/v3/files")?;
+                    {
+                        let mut qp = url.query_pairs_mut();
+                        qp.append_pair("q", &q)
+                            .append_pair("pageSize", "200")
+                            .append_pair("orderBy", &ob)
+                            .append_pair("supportsAllDrives", "true")
+                            .append_pair("includeItemsFromAllDrives", "true")
+                            .append_pair(
+                                "fields",
+                                "nextPageToken,files(id,name,mimeType,size,md5Checksum,sha256Checksum,modifiedTime,parents)",
+                            );
+                        if let Some(ref p) = pt {
+                            qp.append_pair("pageToken", p);
+                        }
+                    }
+                    let resp: DriveFileListResponse = cli
+                        .get(url)
+                        .bearer_auth(&tok)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json()
+                        .await?;
+                    collected.extend(resp.files.into_iter().map(GdriveFileItem::from));
+                    pt = resp.next_page_token;
+                    if pt.is_none() {
+                        break;
+                    }
+                }
+                Ok::<_, anyhow::Error>((rel_prefix, collected))
+            });
+        }
+
+        let results = futures_util::future::join_all(futs).await;
+        let mut next_frontier = Vec::new();
+        for res in results {
+            let (rel_prefix, items) = match res {
+                Ok(v) => v,
+                Err(e) => {
+                    if depth == 0 {
+                        return Err(e);
+                    }
+                    continue;
+                }
+            };
+            for item in items {
+                if all_items.len() >= item_cap {
+                    truncated = true;
+                    break;
+                }
+                let item_path = if rel_prefix.is_empty() {
+                    format!("/{}", item.name)
+                } else {
+                    format!("{rel_prefix}/{}", item.name)
+                };
+                if item.is_folder && depth < depth_cap && visited.insert(item.id.clone()) {
+                    next_frontier.push((item.id.clone(), item_path.clone()));
+                }
+                all_items.push((item, rel_prefix.clone()));
+            }
+            if truncated {
+                break;
+            }
+        }
+        if truncated {
+            break;
+        }
+        frontier = next_frontier;
+        depth += 1;
+    }
+
+    Ok((all_items, truncated))
+}
+
+pub async fn list_gdrive_files(
+    data_dir: &Path,
+    folder_id: Option<&str>,
+    search: Option<&str>,
+    _system_proxy: Option<&str>,
+) -> Result<Vec<GdriveFileItem>> {
+    let scope = if search.map(str::trim).is_some_and(|s| !s.is_empty()) {
+        RemoteSearchScope::Global
+    } else {
+        RemoteSearchScope::CurrentDir
+    };
+    let (items, _) = list_gdrive_files_paged(
+        data_dir,
+        folder_id,
+        search,
+        scope,
+        RemoteMatchMode::Contains,
+        "folder,name",
+        None,
+        Some(100),
+        _system_proxy,
+    )
+    .await?;
+    Ok(items)
 }
 
 pub async fn get_gdrive_file_meta(
@@ -1192,5 +1550,55 @@ mod tests {
             extract_gdrive_file_id_from_url("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view"),
             Some("1AbCdEfGhIjKlMnOpQrStUvWxYz".to_string())
         );
+    }
+
+    #[test]
+    fn test_gdrive_query_orderby_pagination_and_export() {
+        assert_eq!(
+            gdrive_order_by(RemoteSortField::ModifiedTime, RemoteSortDir::Desc),
+            "folder,modifiedTime desc"
+        );
+        assert_eq!(
+            gdrive_order_by(RemoteSortField::Size, RemoteSortDir::Asc),
+            "folder,quotaBytesUsed"
+        );
+
+        let q1 = build_gdrive_list_query(
+            Some("folder123"),
+            Some("it's test"),
+            RemoteSearchScope::CurrentDir,
+            RemoteMatchMode::Contains,
+        );
+        assert_eq!(
+            q1,
+            "'folder123' in parents and trashed = false and name contains 'it\\'s test'"
+        );
+
+        let q2 = build_gdrive_list_query(
+            Some("folder123"),
+            Some("^foo.*$"),
+            RemoteSearchScope::Global,
+            RemoteMatchMode::Regex,
+        );
+        assert_eq!(q2, "trashed = false");
+
+        let raw_json = r#"{
+            "nextPageToken": "tok_page_2",
+            "files": [
+                {
+                    "id": "doc1",
+                    "name": "Spec",
+                    "mimeType": "application/vnd.google-apps.document",
+                    "modifiedTime": "2026-11-30T09:00:00Z"
+                }
+            ]
+        }"#;
+        let parsed: DriveFileListResponse = serde_json::from_str(raw_json).unwrap();
+        assert_eq!(parsed.next_page_token.as_deref(), Some("tok_page_2"));
+        assert_eq!(parsed.files.len(), 1);
+
+        let opt = resolve_gdrive_export_target("application/vnd.google-apps.document", Some("docx")).unwrap();
+        assert_eq!(opt.format, "docx");
+        assert!(gdrive_export_url("doc1", &opt.mime_type).contains("/files/doc1/export?mimeType="));
     }
 }

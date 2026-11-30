@@ -19,16 +19,23 @@ import type {
   MediaProbeResult,
   MediaTaskRequest,
   MediaToolsStatus,
+  ParsedCommandRequest,
   PlatformInfo,
   ProbeRequest,
   ProbeResult,
   RcloneDriveStatus,
+  RemoteBrowseQuery,
+  RemoteBrowseResult,
   SiteGrabResult,
+  SiteProfile,
   TaskDetailSnapshot,
   TaskTuningUpdate,
   TelemetrySnapshot,
   TorrentProbeResult,
   TorrentTaskSnapshot,
+  UpdateApplyResult,
+  UpdateChannel,
+  UpdateProgressSnapshot,
   UploadRecord,
   WebDavEntry,
   WebDavProfile,
@@ -469,12 +476,14 @@ export const fluxClient = {
     fileId: string,
     maxConnections?: number,
     saveDir?: string,
+    exportFormat?: string,
   ): Promise<DownloadTask> {
     if (isTauriRuntime()) {
       return invoke<DownloadTask>('gdrive_download_file_cmd', {
         fileId,
         maxConnections: maxConnections ?? null,
         saveDir: saveDir || null,
+        exportFormat: exportFormat || null,
       });
     }
     throw new Error('Google Drive 下載僅支援於 FluxGet 桌面版執行');
@@ -763,19 +772,101 @@ export const fluxClient = {
     throw new Error('備份還原僅支援於 FluxGet 桌面版執行');
   },
 
-  async checkAppUpdate(manifestUrl?: string): Promise<AppUpdateInfo> {
+  async checkAppUpdate(manifestUrl?: string, channel?: UpdateChannel): Promise<AppUpdateInfo> {
     if (isTauriRuntime()) {
       return invoke<AppUpdateInfo>('check_app_update_cmd', {
         manifestUrl: manifestUrl || null,
+        channel: channel || null,
       });
     }
     return {
-      currentVersion: '0.2.0',
-      latestVersion: '0.2.0',
+      currentVersion: '0.5.0',
+      latestVersion: '0.5.0',
       hasUpdate: false,
       releaseUrl: '',
       notes: '',
+      channel: channel ?? 'stable',
+      installMode: 'installer',
     };
+  },
+
+  async downloadAndApplyUpdate(req: {
+    assetUrl: string;
+    expectedSha256?: string;
+    assetName?: string;
+    channel?: UpdateChannel;
+  }): Promise<UpdateApplyResult> {
+    if (isTauriRuntime()) {
+      return invoke<UpdateApplyResult>('download_and_apply_update_cmd', {
+        assetUrl: req.assetUrl,
+        expectedSha256: req.expectedSha256 || null,
+        assetName: req.assetName || null,
+        channel: req.channel || null,
+      });
+    }
+    throw new Error('自動更新僅支援於 FluxGet 桌面版執行');
+  },
+
+  async getUpdateProgress(): Promise<UpdateProgressSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<UpdateProgressSnapshot>('get_update_progress_cmd');
+    }
+    return {
+      active: false,
+      stage: 'idle',
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+      speedBps: 0,
+      error: null,
+    };
+  },
+
+  async remoteBrowse(query: RemoteBrowseQuery): Promise<RemoteBrowseResult> {
+    if (isTauriRuntime()) {
+      return invoke<RemoteBrowseResult>('remote_browse_cmd', { query });
+    }
+    return {
+      targetKind: query.targetKind,
+      currentPath: query.folderIdOrPath || '/',
+      currentLabel: query.folderIdOrPath || '/',
+      parentPath: null,
+      canGoUp: false,
+      items: [],
+      totalMatched: 0,
+      nextPageToken: null,
+      hasMore: false,
+      fromCache: false,
+      cachedAtMs: null,
+      truncated: false,
+    };
+  },
+
+  async siteProfileList(): Promise<SiteProfile[]> {
+    if (isTauriRuntime()) {
+      return invoke<SiteProfile[]>('site_profile_list_cmd');
+    }
+    return [];
+  },
+
+  async siteProfileSave(profile: SiteProfile): Promise<SiteProfile> {
+    if (isTauriRuntime()) {
+      return invoke<SiteProfile>('site_profile_save_cmd', { profile });
+    }
+    throw new Error('站點設定檔僅支援於 FluxGet 桌面版執行');
+  },
+
+  async siteProfileDelete(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('site_profile_delete_cmd', { id });
+    }
+  },
+
+  async parseCurlCommand(raw: string): Promise<ParsedCommandRequest> {
+    if (isTauriRuntime()) {
+      return invoke<ParsedCommandRequest>('parse_curl_cmd', { raw });
+    }
+    throw new Error('指令解析僅支援於 FluxGet 桌面版執行');
   },
 
   async rcloneStatus(): Promise<RcloneDriveStatus> {

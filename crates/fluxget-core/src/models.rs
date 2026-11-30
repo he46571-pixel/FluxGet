@@ -210,6 +210,16 @@ pub struct DownloadTask {
     pub expected_sha256: Option<String>,
     pub computed_sha256: Option<String>,
     pub sha256_verified: Option<bool>,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+    #[serde(default)]
+    pub computed_hash: Option<String>,
+    #[serde(default)]
+    pub hash_verified: Option<bool>,
+    #[serde(default)]
+    pub hash_algorithm: Option<String>,
+    #[serde(default)]
+    pub network_interrupted: bool,
     pub anti_ban_triggered: bool,
     pub anti_ban_note: Option<String>,
     pub dynamic_splits_count: u32,
@@ -425,7 +435,7 @@ pub struct ProbeResult {
     pub recommended_connections: u8,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddTaskRequest {
     pub url: String,
@@ -440,6 +450,8 @@ pub struct AddTaskRequest {
     #[serde(default)]
     pub headers: HashMap<String, String>,
     pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
     pub start_immediately: Option<bool>,
     #[serde(default)]
     pub auto_upload: Option<AutoUploadTarget>,
@@ -566,6 +578,61 @@ pub struct EngineSettings {
     pub auto_upload_target: Option<AutoUploadTarget>,
     #[serde(default)]
     pub always_minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub wake_lock_enabled: bool,
+    #[serde(default = "default_true")]
+    pub slow_tail_ejection_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_resume_on_network_recovery: bool,
+    #[serde(default)]
+    pub update_channel: UpdateChannel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
+
+impl UpdateChannel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+
+    pub fn from_str_opt(raw: Option<&str>) -> Option<Self> {
+        match raw.map(str::trim).filter(|s| !s.is_empty())?.to_ascii_lowercase().as_str() {
+            "beta" | "prerelease" => Some(Self::Beta),
+            "stable" => Some(Self::Stable),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteProfile {
+    pub id: String,
+    pub name: String,
+    pub domain_pattern: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub cookie: String,
+    #[serde(default)]
+    pub user_agent: String,
+    #[serde(default)]
+    pub referer: String,
+    #[serde(default)]
+    pub max_connections: Option<u8>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub updated_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -576,6 +643,44 @@ pub struct AppUpdateInfo {
     pub has_update: bool,
     pub release_url: String,
     pub notes: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub install_mode: String,
+    #[serde(default)]
+    pub asset_name: Option<String>,
+    #[serde(default)]
+    pub asset_url: Option<String>,
+    #[serde(default)]
+    pub asset_size: Option<u64>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressSnapshot {
+    pub active: bool,
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub speed_bps: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateApplyResult {
+    pub started: bool,
+    pub install_mode: String,
+    pub staged_path: String,
+    pub sha256_verified: bool,
+    pub will_restart: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,10 +1,12 @@
 use fluxget_core::{
     AddTaskRequest, AddTorrentRequest, AppUpdateInfo, BackupImportSummary, BatchUploadResult,
     BtSettings, DiskSpaceInfo, DownloadEngine, DownloadTask, EngineSettings, FileHashesResult,
-    GdriveFileItem, GdriveFolderExpandResult, GdriveStatus, MediaInstallProgress, MediaInterceptPayload, MediaProbeResult,
-    MediaTaskRequest, MediaToolsStatus, PlatformInfo, ProbeRequest, ProbeResult, RcloneDriveStatus,
-    SiteGrabResult, TaskDetailSnapshot, TaskTuningUpdate, TelemetrySnapshot, TorrentProbeResult,
-    TorrentTaskSnapshot, WebDavEntry, WebDavProfile, WebDavUploadProgress,
+    GdriveFileItem, GdriveFolderExpandResult, GdriveStatus, MediaInstallProgress,
+    MediaInterceptPayload, MediaProbeResult, MediaTaskRequest, MediaToolsStatus,
+    ParsedCommandRequest, PlatformInfo, ProbeRequest, ProbeResult, RcloneDriveStatus,
+    RemoteBrowseQuery, RemoteBrowseResult, SiteGrabResult, SiteProfile, TaskDetailSnapshot,
+    TaskTuningUpdate, TelemetrySnapshot, TorrentProbeResult, TorrentTaskSnapshot,
+    UpdateApplyResult, UpdateProgressSnapshot, WebDavEntry, WebDavProfile, WebDavUploadProgress,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,6 +19,8 @@ use tauri_plugin_dialog::DialogExt;
 pub struct AppState {
     pub engine: Arc<DownloadEngine>,
     pub pending_torrent_path: std::sync::Mutex<Option<String>>,
+    pub update_progress: Arc<std::sync::Mutex<UpdateProgressSnapshot>>,
+    pub update_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn err_str(e: anyhow::Error) -> String {
@@ -437,10 +441,11 @@ pub async fn gdrive_download_file_cmd(
     file_id: String,
     max_connections: Option<u8>,
     save_dir: Option<String>,
+    export_format: Option<String>,
 ) -> Result<DownloadTask, String> {
     state
         .engine
-        .gdrive_download_file(&file_id, max_connections, save_dir)
+        .gdrive_download_file(&file_id, max_connections, save_dir, export_format)
         .await
         .map_err(err_str)
 }
@@ -736,12 +741,43 @@ pub async fn import_backup_bundle_cmd(
 pub async fn check_app_update_cmd(
     state: State<'_, AppState>,
     manifest_url: Option<String>,
+    channel: Option<String>,
 ) -> Result<AppUpdateInfo, String> {
+    let install_mode = crate::updater::detect_install_mode();
     state
         .engine
-        .check_app_update(manifest_url)
+        .check_app_update(manifest_url, channel, Some(install_mode))
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn download_and_apply_update_cmd(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    asset_url: String,
+    expected_sha256: Option<String>,
+    asset_name: Option<String>,
+    channel: Option<String>,
+) -> Result<UpdateApplyResult, String> {
+    crate::updater::download_and_apply_update(
+        app,
+        &state,
+        asset_url,
+        expected_sha256,
+        asset_name,
+        channel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn get_update_progress_cmd(state: State<'_, AppState>) -> UpdateProgressSnapshot {
+    state
+        .update_progress
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -924,4 +960,35 @@ pub async fn create_upload_folder_cmd(
         .create_upload_folder(&key, &parent_path, &folder_name)
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn remote_browse_cmd(
+    state: State<'_, AppState>,
+    query: RemoteBrowseQuery,
+) -> Result<RemoteBrowseResult, String> {
+    state.engine.remote_browse(query).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn site_profile_list_cmd(state: State<'_, AppState>) -> Result<Vec<SiteProfile>, String> {
+    state.engine.list_site_profiles().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn site_profile_save_cmd(
+    state: State<'_, AppState>,
+    profile: SiteProfile,
+) -> Result<SiteProfile, String> {
+    state.engine.save_site_profile(profile).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn site_profile_delete_cmd(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.engine.delete_site_profile(&id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn parse_curl_cmd(raw: String) -> Result<ParsedCommandRequest, String> {
+    fluxget_core::parse_curl_or_iwr(&raw).map_err(err_str)
 }

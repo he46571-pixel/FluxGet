@@ -1,5 +1,35 @@
 # FluxGet 極流下載器 — 開發變更紀錄 (CHANGELOG)
 
+## [v0.5.0] - 2026-11-30（雲端與指定空間排序搜尋 ＋ 核心穩定性強化 ＋ 架構重構與雙軌更新器）
+
+### 雲端硬碟與指定空間排序與精準搜尋 (#01, #04) (`crates/fluxget-core/src/remote_browse.rs`, `gdrive.rs`, `webdav.rs`, `storage.rs`)
+- **統一遠端與本地瀏覽引擎 (`remote_browse.rs`)**：支援 Google Drive、WebDAV、本機與 SMB 空間之統一排序（`name` / `modifiedTime` / `size` / `ext`，支援升降冪與資料夾優先）與精準篩選（`contains` / `exact` / `wildcard` / `regex`、副檔名群組過濾、檔案大小與修改時間區間）。
+- **Google Drive 進階支援 (`gdrive.rs`)**：新增動態 `orderBy`、`nextPageToken` 分頁載入、有界並發遞迴搜尋（`Semaphore(4)`）、Google Docs/Sheets/Slides/Drawings 多格式匯出下載（`.pdf` / `.docx` / `.xlsx` / `.pptx` / `.csv` / `.txt` / `.png` / `.svg`），以及完成後自動依 `expected_hash`（`sha256` / `md5`）驗證檔案完整性。
+- **WebDAV 時間解析與有界遞迴 (`webdav.rs`)**：新增 `parse_webdav_date_ms` 統一轉換 RFC 1123 / RFC 850 / asctime / ISO 8601 至 `modifiedEpochMs`，並支援帶深度與筆數上限及迴圈防護的並發遞迴 `PROPFIND`。
+- **SQLite 索引快取 (`storage.rs`)**：新增 `remote_index_cache` 資料表（5 分鐘 TTL 與異動失效機制）加速雲端目錄切換。
+
+### 核心穩定性、防休眠與自動解析強化 (#06, #07, #10) (`crates/fluxget-core/src/{platform,coordinator,curl_parser,storage,engine/}.rs`)
+- **#06 `WakeLockGuard` 與斷網恢復自動續傳**：導入 RAII 防休眠守衛並於斷網中斷後標記 `networkInterrupted`，背景每 5 秒偵測連線恢復即自動續傳。
+- **#07 慢速尾段剔除與競速接手 (`coordinator.rs`)**：尾段剩餘 `< 16 MB` 且連續 3 秒低於平均速度 15% 時，透過子 `CancellationToken` 安全刷寫釋放後由新連線零重複位元組接手。
+- **#10 網站設定檔 (Site Profiles) 與純 Rust cURL / PowerShell 解析器**：新增 DPAPI 加密保護的 `site_profiles` 資料表與網域自動匹配合併請求標頭；新增無 Shell 執行的純 Rust 詞法解析器 `curl_parser.rs` 支援 POSIX/cmd `curl` 與 PowerShell `Invoke-WebRequest` / `iwr` / `irm`。
+
+### 核心引擎重構與雙軌自動更新器 (#20)
+- **核心模組化 (`crates/fluxget-core/src/engine/`)**：將 3,034 行 `engine.rs` 拆分為 `mod.rs`、`task_lifecycle.rs`、`http_runner.rs`、`cloud_sync.rs` 與 `telemetry.rs`，並將 `fluxget-core` 升版至 `0.5.0`。
+- **雙軌自動更新器與封裝流程升級 (`src-tauri/src/updater.rs`, `.github/workflows/`, `scripts/`)**：
+  - **安裝版與可攜版雙軌偵測**：支援 NSIS/MSI 安裝版與 Portable `.zip` 可攜版自動識別及對應更新資產拉取（支援 `stable` / `beta` 更新頻道）。
+  - **64 線程高速更新與 SHA-256 校驗**：透過內建 `DownloadEngine` 以最高 64 線程拉取更新包並進行 `SHA-256` 完整性驗證；Portable 模式透過原子 PowerShell 置換腳本（含 `.bak` 回滾機制）保留 SQLite 任務庫與雲端憑證。
+  - **Release 產物擴充**：CI 與建置腳本新增產出 `FluxGet-Windows-x64-portable.zip` 與 `SHA256SUMS.txt`。
+
+### 瀏覽器擴充功能模組化與版本統一 (`browser-extension/`)
+- 將 `content.js` 拆分為 `sniffer.js`（串流嗅探與平台識別）、`floating_ui.js`（Shadow DOM 浮動下載選單與目標資料夾樹瀏覽器）與 `content.js`（生命週期接線），並將擴充功能與桌面殼層版號同步升版至 `0.5.0`。
+
+### 前端介面重構、雲端搜尋列與設定中心升級 (`src/`)
+- **共用遠端瀏覽與排序搜尋元件 (`src/hooks/useRemoteBrowser.ts`, `src/components/common/RemoteSortSearchBar.tsx`)**：整合至 `GoogleDriveModal`、`WebDavModal` 與 `CloudFolderPicker`，提供名稱 / 修改時間 / 大小 / 副檔名排序、資料夾優先切換、`contains` / `exact` / `wildcard` / `regex` 精準搜尋、目前目錄 / 遞迴 / 全域範圍切換、副檔名群組膠囊、大小與日期篩選、分頁載入（載入更多 / 全部載入）及 Google Docs 多格式匯出選擇器。
+- **大型彈窗模組化重構 (`src/components/modals/add-task/`, `src/components/modals/settings/`)**：
+  - 將 `AddTaskModal.tsx` 拆分為 6 個子模組，支援貼上 `curl` / PowerShell `Invoke-WebRequest` 自動詞法拆解網址、Header 與 Cookie，並支援統一 `expectedHash`。
+  - 將 `SettingsModal.tsx` 拆分為 6 個設定分區，完整保留 Apple macOS 與 Windows 11 Fluent 雙風格，新增 Site Profiles CRUD 管理、防休眠鎖定 / 慢速尾段剔除 / 斷網自動續傳開關，以及支援 `stable` / `beta` 頻道與安裝版 / 可攜版即時進度的更新器面板。
+- **前端版號升版**：`package.json` 與頂欄／擴充引導文字同步更新至 `v0.5.0`。
+
 ## [v0.2.0] - 2026-11-26（各大平臺影音下載 ＋ IDM 串流嗅探浮動按鈕 ＋ 批次下載與效能極致版）
 
 ### 新增各大主流串流影音平臺下載引擎 (`crates/fluxget-core/src/media.rs`)

@@ -68,7 +68,7 @@ export const TopHeader: React.FC = () => {
         <div>
           <h1 className="brand-title">
             FluxGet
-            <span className="mac-version-pill">{uiStyle === 'apple' ? 'macOS Style' : 'v0.2.0'}</span>
+            <span className="mac-version-pill">{uiStyle === 'apple' ? 'macOS Style' : 'v0.5.0'}</span>
           </h1>
           <div className="brand-sub">
             <span className={`status-dot ${connected ? '' : 'offline'}`} />

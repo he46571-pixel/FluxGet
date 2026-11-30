@@ -12,10 +12,12 @@ import type {
   MediaTaskRequest,
   MediaToolsStatus,
   PlatformInfo,
+  SiteProfile,
   TaskDetailSnapshot,
   TaskTuningUpdate,
   TelemetrySnapshot,
   TorrentTaskSnapshot,
+  UpdateProgressSnapshot,
   UploadRecord,
   WebDavUploadProgress,
 } from '../ipc/types';
@@ -53,6 +55,8 @@ interface DownloadStoreState {
   btTasks: TorrentTaskSnapshot[];
   uploadRecords: UploadRecord[];
   uploadProgress: WebDavUploadProgress | null;
+  siteProfiles: SiteProfile[];
+  updateProgress: UpdateProgressSnapshot | null;
   activeTaskCount: number;
   activeWorkerCount: number;
   hostPoolActive: Record<string, number>;
@@ -170,6 +174,10 @@ interface DownloadStoreState {
   retryUploadRecord: (id: string) => Promise<void>;
   deleteUploadRecord: (id: string) => Promise<void>;
   clearFinishedUploadRecords: () => Promise<void>;
+  refreshSiteProfiles: () => Promise<void>;
+  saveSiteProfile: (profile: SiteProfile) => Promise<SiteProfile>;
+  deleteSiteProfile: (id: string) => Promise<void>;
+  setUpdateProgress: (progress: UpdateProgressSnapshot | null) => void;
 }
 
 export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
@@ -187,6 +195,8 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   btTasks: [],
   uploadRecords: [],
   uploadProgress: null,
+  siteProfiles: [],
+  updateProgress: null,
   activeTaskCount: 0,
   activeWorkerCount: 0,
   hostPoolActive: {},
@@ -374,6 +384,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     );
 
     let unlistenMedia: (() => void) | null = null;
+    let unlistenUpdateProgress: (() => void) | null = null;
     if (isTauriRuntime()) {
       void listen<MediaInterceptPayload>('fluxget://media-intercept', (event) => {
         const p = event.payload;
@@ -391,6 +402,14 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
             }
           })
           .catch(() => {});
+      });
+
+      void listen<UpdateProgressSnapshot>('fluxget://update-progress', (event) => {
+        if (event.payload) {
+          set({ updateProgress: event.payload });
+        }
+      }).then((fn) => {
+        unlistenUpdateProgress = fn;
       });
     }
 
@@ -464,6 +483,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       }
       unsubscribeTelemetry();
       if (unlistenMedia) unlistenMedia();
+      if (unlistenUpdateProgress) unlistenUpdateProgress();
     };
   },
 
@@ -815,4 +835,23 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     await fluxClient.clearFinishedUploadRecords();
     set((s) => ({ uploadRecords: s.uploadRecords.filter((r) => r.status === 'uploading') }));
   },
+
+  refreshSiteProfiles: async () => {
+    const list = await fluxClient.siteProfileList();
+    set({ siteProfiles: list });
+  },
+
+  saveSiteProfile: async (profile) => {
+    const saved = await fluxClient.siteProfileSave(profile);
+    const list = await fluxClient.siteProfileList();
+    set({ siteProfiles: list });
+    return saved;
+  },
+
+  deleteSiteProfile: async (id) => {
+    await fluxClient.siteProfileDelete(id);
+    set((s) => ({ siteProfiles: s.siteProfiles.filter((p) => p.id !== id) }));
+  },
+
+  setUpdateProgress: (updateProgress) => set({ updateProgress }),
 }));

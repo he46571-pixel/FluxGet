@@ -1,29 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Download,
-  FolderOpen,
-  Globe,
-  Layers,
-  Loader2,
-  Music,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  Video,
-  X,
-  Zap,
-} from 'lucide-react';
+import { Download, Globe, Layers, Plus, Video, X } from 'lucide-react';
 import { fluxClient, getLabStreamUrl, isMediaPlatformUrl, isTauriRuntime } from '../../ipc/client';
-import { CloudFolderPicker } from '../common/CloudFolderPicker';
 import type {
-  AutoUploadTarget,
   Category,
   GdriveFolderExpandResult,
   MediaFormatOption,
@@ -33,90 +11,22 @@ import type {
   SiteGrabResult,
   WebDavProfile,
 } from '../../ipc/types';
-
-function isGdriveFolderUrl(raw: string): boolean {
-  return /^https?:\/\/drive\.google\.com\/drive(?:\/u\/\d+)?\/folders\/[A-Za-z0-9_-]{10,}/i.test(
-    raw.trim(),
-  );
-}
 import { useDownloadStore } from '../../stores/useDownloadStore';
-import { categoryLabel, formatBytes, statusLabel } from '../../utils/format';
+import { statusLabel } from '../../utils/format';
 import { detectLinkSource } from '../../utils/linkDetector';
-
-function parseCurlCommand(raw: string): {
-  url: string;
-  cookie?: string;
-  referer?: string;
-  userAgent?: string;
-} | null {
-  const trimmed = raw.trim();
-  if (!/^curl(\.exe)?\s+/i.test(trimmed)) return null;
-  const urlMatch = trimmed.match(/['"]?(https?:\/\/[^\s'"]+)['"]?/i);
-  if (!urlMatch) return null;
-
-  const result: { url: string; cookie?: string; referer?: string; userAgent?: string } = {
-    url: urlMatch[1],
-  };
-
-  const headerRegex = /(?:-H|--header)\s+(['"])(.*?)\1/gi;
-  let m: RegExpExecArray | null;
-  while ((m = headerRegex.exec(trimmed)) !== null) {
-    const headerLine = m[2];
-    const colonIdx = headerLine.indexOf(':');
-    if (colonIdx <= 0) continue;
-    const key = headerLine.slice(0, colonIdx).trim().toLowerCase();
-    const val = headerLine.slice(colonIdx + 1).trim();
-    if (key === 'cookie') result.cookie = val;
-    else if (key === 'referer') result.referer = val;
-    else if (key === 'user-agent') result.userAgent = val;
-  }
-
-  const bMatch = trimmed.match(/(?:-b|--cookie)\s+(['"])(.*?)\1/i);
-  if (bMatch && !result.cookie) result.cookie = bMatch[2];
-  const aMatch = trimmed.match(/(?:-A|--user-agent)\s+(['"])(.*?)\1/i);
-  if (aMatch && !result.userAgent) result.userAgent = aMatch[2];
-  const eMatch = trimmed.match(/(?:-e|--referer)\s+(['"])(.*?)\1/i);
-  if (eMatch && !result.referer) result.referer = eMatch[2];
-
-  return result;
-}
-
-function expandBatchLines(rawText: string): string[] {
-  const out: string[] = [];
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.startsWith('http://') || l.startsWith('https://'));
-
-  for (const line of lines) {
-    const match = line.match(/^(.*)\[(\d+)-(\d+)\](.*)$/);
-    if (!match) {
-      out.push(line);
-      continue;
-    }
-    const [, prefix, startStr, endStr, suffix] = match;
-    const startNum = parseInt(startStr, 10);
-    const endNum = parseInt(endStr, 10);
-    const padLen = Math.max(startStr.length, endStr.length);
-    if (Number.isNaN(startNum) || Number.isNaN(endNum) || endNum < startNum || endNum - startNum > 200) {
-      out.push(line);
-      continue;
-    }
-    for (let i = startNum; i <= endNum; i++) {
-      out.push(`${prefix}${String(i).padStart(padLen, '0')}${suffix}`);
-    }
-  }
-  return Array.from(new Set(out));
-}
-
-function formatDuration(secs: number | null): string {
-  if (!secs || secs <= 0) return '未知片長';
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const s = secs % 60;
-  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
+import { BatchImportTab } from './add-task/BatchImportTab';
+import { DirectDownloadTab } from './add-task/DirectDownloadTab';
+import { MediaParseTab } from './add-task/MediaParseTab';
+import { SiteGrabberTab } from './add-task/SiteGrabberTab';
+import {
+  buildAutoUploadOverride,
+  buildRequestHeaders,
+  expandBatchLines,
+  isGdriveFolderUrl,
+  type AddModalTab,
+  type AutoUploadFormState,
+  type AutoUploadKind,
+} from './add-task/types';
 
 export const AddTaskModal: React.FC = () => {
   const open = useDownloadStore((s) => s.addModalOpen);
@@ -138,7 +48,7 @@ export const AddTaskModal: React.FC = () => {
   const batchAddTasks = useDownloadStore((s) => s.batchAddTasks);
   const addMediaTask = useDownloadStore((s) => s.addMediaTask);
 
-  const [tab, setTab] = useState<'direct' | 'media' | 'batch' | 'grabber'>('direct');
+  const [tab, setTab] = useState<AddModalTab>('direct');
 
   // Direct tab state
   const [url, setUrl] = useState('');
@@ -151,153 +61,19 @@ export const AddTaskModal: React.FC = () => {
   const [cookie, setCookie] = useState('');
   const [referer, setReferer] = useState('');
   const [userAgent, setUserAgent] = useState('');
+  const [extraHeaders, setExtraHeaders] = useState<Record<string, string>>({});
   const [expectedSha256, setExpectedSha256] = useState('');
   const [startImmediately, setStartImmediately] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [autoUploadKind, setAutoUploadKind] = useState<'inherit' | 'none' | 'webdav' | 'gdrive' | 'smb'>('inherit');
+
+  // Auto-upload override state
+  const [autoUploadKind, setAutoUploadKind] = useState<AutoUploadKind>('inherit');
   const [autoUploadProfileId, setAutoUploadProfileId] = useState('');
   const [autoUploadRemoteDir, setAutoUploadRemoteDir] = useState('');
   const [autoUploadSmbPath, setAutoUploadSmbPath] = useState('');
   const [autoUploadSmbProfileId, setAutoUploadSmbProfileId] = useState('');
   const [webdavProfiles, setWebdavProfiles] = useState<WebDavProfile[]>([]);
   const smbProfiles = settings?.smbProfiles ?? [];
-
-  useEffect(() => {
-    if (open && isTauriRuntime()) {
-      void fluxClient
-        .webdavListProfiles()
-        .then((list) => {
-          setWebdavProfiles(list);
-          if (list.length > 0 && !autoUploadProfileId) {
-            setAutoUploadProfileId(list[0].id);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [open, autoUploadProfileId]);
-
-  const buildAutoUploadOverride = (): AutoUploadTarget | undefined => {
-    if (autoUploadKind === 'inherit') return undefined;
-    if (autoUploadKind === 'none') return { kind: 'none' };
-    return {
-      kind: autoUploadKind,
-      profileId:
-        autoUploadKind === 'webdav'
-          ? autoUploadProfileId.trim()
-          : autoUploadKind === 'smb'
-            ? autoUploadSmbProfileId.trim()
-            : '',
-      remoteDir:
-        autoUploadKind === 'webdav' || autoUploadKind === 'gdrive'
-          ? autoUploadRemoteDir.trim()
-          : '',
-      smbPath: autoUploadKind === 'smb' ? autoUploadSmbPath.trim() : '',
-    };
-  };
-
-  const renderAutoUploadSelector = () => (
-    <div className="panel-box" style={{ padding: '10px 12px', display: 'grid', gap: '8px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-        <label style={{ fontSize: '12px', fontWeight: 600, margin: 0 }}>
-          完成後自動備份至...（保留本機檔案）
-        </label>
-        <select
-          className="select-control"
-          style={{ width: 'auto', minWidth: '220px', fontSize: '12.5px' }}
-          value={autoUploadKind}
-          onChange={(e) =>
-            setAutoUploadKind(e.target.value as 'inherit' | 'none' | 'webdav' | 'gdrive' | 'smb')
-          }
-        >
-          <option value="inherit">依全域/路由設定</option>
-          <option value="none">此任務不自動備份</option>
-          <option value="webdav">WebDAV / Rclone Google Drive</option>
-          <option value="gdrive">Google Drive API</option>
-          <option value="smb">SMB 網路芳鄰 (\\NAS\...)</option>
-        </select>
-      </div>
-      {autoUploadKind === 'webdav' && (
-        <div style={{ display: 'grid', gap: '8px' }}>
-          <div className="form-row-2">
-            <select
-              className="select-control"
-              value={autoUploadProfileId}
-              onChange={(e) => setAutoUploadProfileId(e.target.value)}
-            >
-              <option value="">-- 選擇 WebDAV / Rclone 設定檔 --</option>
-              {webdavProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.id})
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              className="input-control mono"
-              placeholder="遠端目錄，例如 /FluxGetBackup"
-              value={autoUploadRemoteDir}
-              onChange={(e) => setAutoUploadRemoteDir(e.target.value)}
-            />
-          </div>
-          {autoUploadProfileId && (
-            <CloudFolderPicker
-              targetKey={`webdav:${autoUploadProfileId}`}
-              value={autoUploadRemoteDir}
-              onSelect={setAutoUploadRemoteDir}
-            />
-          )}
-        </div>
-      )}
-      {autoUploadKind === 'gdrive' && (
-        <div style={{ display: 'grid', gap: '8px' }}>
-          <input
-            type="text"
-            className="input-control mono"
-            placeholder="Google Drive 資料夾 ID（選填，留空傳至根目錄）"
-            value={autoUploadRemoteDir}
-            onChange={(e) => setAutoUploadRemoteDir(e.target.value)}
-          />
-          <CloudFolderPicker
-            targetKey="gdrive"
-            value={autoUploadRemoteDir}
-            onSelect={setAutoUploadRemoteDir}
-          />
-        </div>
-      )}
-      {autoUploadKind === 'smb' && (
-        <div style={{ display: 'grid', gap: '8px' }}>
-          <div className="form-row-2">
-            <select
-              className="select-control"
-              value={autoUploadSmbProfileId}
-              onChange={(e) => setAutoUploadSmbProfileId(e.target.value)}
-            >
-              <option value="">-- 手動輸入完整路徑 --</option>
-              {smbProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  SMB ({p.name}) · {p.path}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              className="input-control mono"
-              placeholder={autoUploadSmbProfileId ? '選填子資料夾，例如 Movies' : '\\\\192.168.1.10\\Backup 或 Z:\\Backup'}
-              value={autoUploadSmbPath}
-              onChange={(e) => setAutoUploadSmbPath(e.target.value)}
-            />
-          </div>
-          {autoUploadSmbProfileId && (
-            <CloudFolderPicker
-              targetKey={`smb:${autoUploadSmbProfileId}`}
-              value={autoUploadSmbPath}
-              onSelect={setAutoUploadSmbPath}
-            />
-          )}
-        </div>
-      )}
-    </div>
-  );
 
   const [probing, setProbing] = useState(false);
   const [probeInfo, setProbeInfo] = useState<ProbeResult | null>(null);
@@ -341,6 +117,38 @@ export const AddTaskModal: React.FC = () => {
   const inTauri = isTauriRuntime();
   const autoProbedRef = useRef<string>('');
 
+  const autoUploadState: AutoUploadFormState = {
+    kind: autoUploadKind,
+    profileId: autoUploadProfileId,
+    remoteDir: autoUploadRemoteDir,
+    smbPath: autoUploadSmbPath,
+    smbProfileId: autoUploadSmbProfileId,
+    webdavProfiles,
+    smbProfiles,
+  };
+
+  const handleAutoUploadChange = (patch: Partial<AutoUploadFormState>) => {
+    if (patch.kind !== undefined) setAutoUploadKind(patch.kind);
+    if (patch.profileId !== undefined) setAutoUploadProfileId(patch.profileId);
+    if (patch.remoteDir !== undefined) setAutoUploadRemoteDir(patch.remoteDir);
+    if (patch.smbPath !== undefined) setAutoUploadSmbPath(patch.smbPath);
+    if (patch.smbProfileId !== undefined) setAutoUploadSmbProfileId(patch.smbProfileId);
+  };
+
+  useEffect(() => {
+    if (open && inTauri) {
+      void fluxClient
+        .webdavListProfiles()
+        .then((list) => {
+          setWebdavProfiles(list);
+          if (list.length > 0 && !autoUploadProfileId) {
+            setAutoUploadProfileId(list[0].id);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [open, inTauri, autoUploadProfileId]);
+
   useEffect(() => {
     if (!open) return;
     const detectedMedia = presetUrl ? isMediaPlatformUrl(presetUrl) : false;
@@ -355,9 +163,23 @@ export const AddTaskModal: React.FC = () => {
     setBatchThreads(settings?.defaultMaxConnections ?? 16);
     setForceMax(false);
     setSpeedLimitMb(0);
-    setCookie(presetHeaders?.['Cookie'] || presetHeaders?.['cookie'] || '');
-    setReferer(presetHeaders?.['Referer'] || presetHeaders?.['referer'] || '');
-    setUserAgent(presetHeaders?.['User-Agent'] || presetHeaders?.['user-agent'] || '');
+
+    let initCookie = '';
+    let initReferer = '';
+    let initUa = '';
+    const initExtra: Record<string, string> = {};
+    for (const [k, v] of Object.entries(presetHeaders ?? {})) {
+      const kl = k.toLowerCase();
+      if (kl === 'cookie') initCookie = v;
+      else if (kl === 'referer') initReferer = v;
+      else if (kl === 'user-agent') initUa = v;
+      else initExtra[k] = v;
+    }
+    setCookie(initCookie);
+    setReferer(initReferer);
+    setUserAgent(initUa);
+    setExtraHeaders(initExtra);
+
     setExpectedSha256('');
     setStartImmediately(true);
     setProbeInfo(null);
@@ -414,11 +236,7 @@ export const AddTaskModal: React.FC = () => {
         setGdriveFolderError(null);
       }
       try {
-        const headers: Record<string, string> = {};
-        if (cookie.trim()) headers['Cookie'] = cookie.trim();
-        if (referer.trim()) headers['Referer'] = referer.trim();
-        if (userAgent.trim()) headers['User-Agent'] = userAgent.trim();
-
+        const headers = buildRequestHeaders({ cookie, referer, userAgent, extraHeaders });
         const res = await fluxClient.probeUrl({ url: trimmed, headers });
         if (cancelled) return;
         setProbeInfo(res);
@@ -452,7 +270,7 @@ export const AddTaskModal: React.FC = () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [url, cookie, referer, userAgent, open, tab]);
+  }, [url, cookie, referer, userAgent, extraHeaders, open, tab]);
 
   const handleProbeMedia = async (targetUrl?: string) => {
     const u = (targetUrl ?? mediaUrl).trim();
@@ -461,10 +279,7 @@ export const AddTaskModal: React.FC = () => {
     setMediaError(null);
     setMediaResult(null);
     try {
-      const headers: Record<string, string> = {};
-      if (cookie.trim()) headers['Cookie'] = cookie.trim();
-      if (referer.trim()) headers['Referer'] = referer.trim();
-      if (userAgent.trim()) headers['User-Agent'] = userAgent.trim();
+      const headers = buildRequestHeaders({ cookie, referer, userAgent, extraHeaders });
       const res = await fluxClient.probeMedia(u, headers);
       setMediaResult(res);
       setMediaTitle(res.title || '');
@@ -479,7 +294,6 @@ export const AddTaskModal: React.FC = () => {
     }
   };
 
-  // Auto-probe once only for externally preset media URLs (never while the user is typing)
   useEffect(() => {
     if (!open) {
       autoProbedRef.current = '';
@@ -624,16 +438,39 @@ export const AddTaskModal: React.FC = () => {
     mediaResult?.formats.find((f) => f.formatId === selectedFormatId) ??
     mediaResult?.formats[0];
 
+  const runGrabber = async () => {
+    const trimmed = grabUrl.trim();
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      setGrabError('請輸入有效的 http:// 或 https:// 網頁網址');
+      return;
+    }
+    setGrabLoading(true);
+    setGrabError(null);
+    setGrabResult(null);
+    setGrabSelectedUrls([]);
+    try {
+      const headers = buildRequestHeaders({ cookie, referer, userAgent, extraHeaders });
+      const res = await fluxClient.grabSiteLinks(trimmed, headers, grabPassword.trim(), grabMaxDepth);
+      setGrabResult(res);
+      setGrabGroupFilter('all');
+      setGrabSelectedExts([]);
+      setGrabSearchText('');
+      setGrabSelectedUrls(res.items.map((it) => it.url));
+    } catch (e) {
+      setGrabError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGrabLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     setSubmitError(null);
 
     try {
-      const headers: Record<string, string> = {};
-      if (cookie.trim()) headers['Cookie'] = cookie.trim();
-      if (referer.trim()) headers['Referer'] = referer.trim();
-      if (userAgent.trim()) headers['User-Agent'] = userAgent.trim();
+      const headers = buildRequestHeaders({ cookie, referer, userAgent, extraHeaders });
+      const autoUpload = buildAutoUploadOverride(autoUploadState);
 
       if (tab === 'direct') {
         if (!url.trim()) return;
@@ -657,12 +494,13 @@ export const AddTaskModal: React.FC = () => {
               speedLimitBps: Math.round(speedLimitMb * 1_048_576),
               headers,
               startImmediately,
-              autoUpload: buildAutoUploadOverride(),
+              autoUpload,
             })),
           );
           closeAddModal();
           return;
         }
+        const trimmedHash = expectedSha256.trim();
         await addTask({
           url: url.trim(),
           filename: filename.trim() || undefined,
@@ -672,9 +510,11 @@ export const AddTaskModal: React.FC = () => {
           forceMaxConnections: forceMax,
           speedLimitBps: Math.round(speedLimitMb * 1_048_576),
           headers,
-          expectedSha256: expectedSha256.trim() || undefined,
+          expectedSha256:
+            trimmedHash && /^[0-9a-fA-F]{64}$/.test(trimmedHash) ? trimmedHash : undefined,
+          expectedHash: trimmedHash || undefined,
           startImmediately,
-          autoUpload: buildAutoUploadOverride(),
+          autoUpload,
         });
         closeAddModal();
         return;
@@ -723,7 +563,7 @@ export const AddTaskModal: React.FC = () => {
               startImmediately,
               extractor: mediaResult?.extractor,
               thumbnail: mediaResult?.thumbnail ?? undefined,
-              autoUpload: buildAutoUploadOverride(),
+              autoUpload,
             });
           }
           closeAddModal();
@@ -743,7 +583,7 @@ export const AddTaskModal: React.FC = () => {
           startImmediately,
           extractor: mediaResult?.extractor,
           thumbnail: mediaResult?.thumbnail ?? undefined,
-          autoUpload: buildAutoUploadOverride(),
+          autoUpload,
         });
         closeAddModal();
         return;
@@ -785,7 +625,7 @@ export const AddTaskModal: React.FC = () => {
               speedLimitBps: 0,
               headers,
               startImmediately: true,
-              autoUpload: buildAutoUploadOverride(),
+              autoUpload,
             };
           }),
         );
@@ -796,51 +636,6 @@ export const AddTaskModal: React.FC = () => {
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const runGrabber = async () => {
-    const trimmed = grabUrl.trim();
-    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      setGrabError('請輸入有效的 http:// 或 https:// 網頁網址');
-      return;
-    }
-    setGrabLoading(true);
-    setGrabError(null);
-    setGrabResult(null);
-    setGrabSelectedUrls([]);
-    try {
-      const headers: Record<string, string> = {};
-      if (cookie.trim()) headers['Cookie'] = cookie.trim();
-      if (referer.trim()) headers['Referer'] = referer.trim();
-      if (userAgent.trim()) headers['User-Agent'] = userAgent.trim();
-      const res = await fluxClient.grabSiteLinks(trimmed, headers, grabPassword.trim(), grabMaxDepth);
-      setGrabResult(res);
-      setGrabGroupFilter('all');
-      setGrabSelectedExts([]);
-      setGrabSearchText('');
-      setGrabSelectedUrls(res.items.map((it) => it.url));
-    } catch (e) {
-      setGrabError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGrabLoading(false);
-    }
-  };
-
-  const isDirectMediaHint = tab === 'direct' && isMediaPlatformUrl(url);
-
-  const handleDirectUrlChange = (val: string) => {
-    const parsedCurl = parseCurlCommand(val);
-    if (parsedCurl) {
-      setUrl(parsedCurl.url);
-      if (parsedCurl.cookie) setCookie(parsedCurl.cookie);
-      if (parsedCurl.referer) setReferer(parsedCurl.referer);
-      if (parsedCurl.userAgent) setUserAgent(parsedCurl.userAgent);
-      if (parsedCurl.cookie || parsedCurl.referer || parsedCurl.userAgent) {
-        setShowAdvanced(true);
-      }
-      return;
-    }
-    setUrl(val);
   };
 
   return (
@@ -903,13 +698,7 @@ export const AddTaskModal: React.FC = () => {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                  <span
-                    style={{
-                      fontWeight: 700,
-                      color: detectedSource.color,
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
+                  <span style={{ fontWeight: 700, color: detectedSource.color, whiteSpace: 'nowrap' }}>
                     {detectedSource.icon} {detectedSource.label}
                   </span>
                   <span style={{ color: 'var(--text-secondary)', fontSize: '11.5px' }}>
@@ -952,7 +741,7 @@ export const AddTaskModal: React.FC = () => {
                   偵測到重複下載：<strong>{duplicateTask.filename}</strong>（{statusLabel(duplicateTask.status)}）
                 </span>
                 <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
-                  {duplicateTask.status === 'completed' && isTauriRuntime() && (
+                  {duplicateTask.status === 'completed' && inTauri && (
                     <>
                       <button
                         type="button"
@@ -994,965 +783,122 @@ export const AddTaskModal: React.FC = () => {
             )}
 
             {tab === 'direct' && (
-              <>
-                <div className="form-field">
-                  <label>
-                    <span>下載網址 (HTTP / HTTPS，或貼上瀏覽器 Copy as cURL 指令)</span>
-                    {probing && (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--accent-text)' }}>
-                        <Loader2 size={12} /> 正在探測伺服器 Range 支援度...
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    id="add-task-url-input"
-                    type="text"
-                    required
-                    autoFocus
-                    placeholder="https://example.com/archive.zip 或貼上 curl '...' -H 'Cookie: ...'"
-                    value={url}
-                    onChange={(e) => handleDirectUrlChange(e.target.value)}
-                    className="input-control mono"
-                  />
-                  {isDirectMediaHint && (
-                    <div className="alert-banner info" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span>偵測到 YouTube / 影音平台或串流網址，建議切換至「影音平台下載」以選擇 4K/1080p 或 MP3。</span>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        style={{ height: '26px', fontSize: '11.5px', flexShrink: 0 }}
-                        onClick={() => {
-                          setMediaUrl(url);
-                          setTab('media');
-                        }}
-                      >
-                        切換至影音解析
-                      </button>
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ height: '25px', fontSize: '11.5px', padding: '0 8px' }}
-                      onClick={() => fillLabPreset('128mb-turbo', 16)}
-                    >
-                      <Zap size={12} /> 128MB 動態切分實測
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ height: '25px', fontSize: '11.5px', padding: '0 8px' }}
-                      onClick={() => fillLabPreset('256mb-extreme', 32)}
-                    >
-                      <Sparkles size={12} /> 256MB 極速實測
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ height: '25px', fontSize: '11.5px', padding: '0 8px' }}
-                      onClick={() => fillLabPreset('48mb-antiban', 24)}
-                    >
-                      <ShieldAlert size={12} /> 48MB 防封鎖 429 實測
-                    </button>
-                  </div>
-                </div>
-
-                {probeInfo && (
-                  <div className="alert-banner info">
-                    <CheckCircle2 size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-                      <strong>探測成功：</strong>
-                      <span className="num-tabular">大小 {formatBytes(probeInfo.totalBytes)}</span>
-                      <span>·</span>
-                      <span>
-                        {probeInfo.supportsRange
-                          ? '支援 HTTP 206 多線程斷點續傳'
-                          : '伺服器僅支援單線程串流'}
-                      </span>
-                      <span>·</span>
-                      <span>分類：{categoryLabel(probeInfo.category)}</span>
-                    </div>
-                  </div>
-                )}
-
-                {probeError && (
-                  <div className="alert-banner warning">
-                    <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                    <span>探測提醒：{probeError}（仍可強制建立任務並由引擎自動重試）</span>
-                  </div>
-                )}
-
-                {gdriveFolderLoading && (
-                  <div className="alert-banner info" style={{ gap: '8px', alignItems: 'center' }}>
-                    <Loader2 size={14} />
-                    <span>正在展開 Google Drive 資料夾檔案清單...</span>
-                  </div>
-                )}
-
-                {gdriveFolderError && (
-                  <div className="alert-banner warning">
-                    <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                    <span>無法展開資料夾內容：{gdriveFolderError}</span>
-                  </div>
-                )}
-
-                {gdriveFolderResult && (
-                  <div className="panel-box" style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px 12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                      <div style={{ fontSize: '12.5px', fontWeight: 600 }}>
-                        📁 資料夾「{gdriveFolderResult.folderName}」共 {gdriveFolderResult.files.length} 個檔案
-                        <span style={{ marginLeft: '6px', fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>
-                          ({gdriveFolderResult.usedApi ? 'Drive API 模式' : '公開連結模式'})
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ height: '24px', padding: '0 8px', fontSize: '11px' }}
-                        onClick={() =>
-                          setGdriveSelectedIds(
-                            gdriveSelectedIds.length === gdriveFolderResult.files.length
-                              ? []
-                              : gdriveFolderResult.files.map((f) => f.id),
-                          )
-                        }
-                      >
-                        {gdriveSelectedIds.length === gdriveFolderResult.files.length ? '取消全選' : '全部選取'}
-                      </button>
-                    </div>
-                    <div style={{ maxHeight: '160px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      {gdriveFolderResult.files.map((f) => {
-                        const checked = gdriveSelectedIds.includes(f.id);
-                        return (
-                          <label
-                            key={f.id}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: '8px',
-                              fontSize: '11.5px',
-                              cursor: 'pointer',
-                              padding: '3px 4px',
-                              borderRadius: '5px',
-                            }}
-                          >
-                            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setGdriveSelectedIds((prev) =>
-                                    prev.includes(f.id) ? prev.filter((x) => x !== f.id) : [...prev, f.id],
-                                  )
-                                }
-                              />
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {f.subpath ? `${f.subpath}/${f.name}` : f.name}
-                              </span>
-                            </span>
-                            <span className="num-tabular" style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
-                              {f.size > 0 ? formatBytes(f.size) : '未知大小'}
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="form-row-2">
-                  <div className="form-field">
-                    <label>儲存檔名 (自動過濾 Windows 非法字元)</label>
-                    <input
-                      type="text"
-                      placeholder="留空將自動依伺服器標頭命名"
-                      value={filename}
-                      onChange={(e) => setFilename(e.target.value)}
-                      className="input-control"
-                    />
-                  </div>
-                  <div className="form-field">
-                    <label>檔案自動歸檔分類</label>
-                    <select
-                      value={category}
-                      onChange={(e) => setCategory(e.target.value as Category)}
-                      className="select-control"
-                    >
-                      <option value="archive">壓縮檔案 (Compressed)</option>
-                      <option value="video">影音串流 (Videos)</option>
-                      <option value="application">應用程式 (Programs)</option>
-                      <option value="diskImage">系統映像 (DiskImages)</option>
-                      <option value="document">文件書籍 (Documents)</option>
-                      <option value="audio">音樂音訊 (Music)</option>
-                      <option value="other">一般檔案 (General)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="form-field">
-                  <label>儲存目錄</label>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <input
-                      type="text"
-                      value={saveDir}
-                      onChange={(e) => setSaveDir(e.target.value)}
-                      className="input-control mono"
-                    />
-                    {inTauri && (
-                      <button type="button" className="btn" onClick={() => void handlePickSaveDir()}>
-                        <FolderOpen size={14} /> 瀏覽...
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ justifyContent: 'space-between', width: '100%' }}
-                  onClick={() => setShowAdvanced((v) => !v)}
-                >
-                  <span>進階設定：1～64 多線程併發數、Cookie / Referer 認證標頭、SHA-256 校驗</span>
-                  {showAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                </button>
-
-                {showAdvanced && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '11px',
-                      padding: '12px',
-                      borderRadius: '8px',
-                      background: 'var(--bg-sidebar)',
-                      border: '1px solid var(--border-subtle)',
-                    }}
-                  >
-                    <div className="form-field">
-                      <label>
-                        <span>單任務最大線程數 (1 ～ 64)</span>
-                        <span className="num-tabular" style={{ color: 'var(--accent-text)' }}>
-                          {maxConnections} 線程
-                        </span>
-                      </label>
-                      <input
-                        type="range"
-                        min={1}
-                        max={64}
-                        value={maxConnections}
-                        onChange={(e) => setMaxConnections(Number(e.target.value))}
-                        className="range-slider"
-                      />
-                      {directSafetyAdvice && (
-                        <div
-                          className="alert-banner warning"
-                          style={{ marginTop: '6px', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
-                        >
-                          <span style={{ fontSize: '11.5px', flex: 1, minWidth: '220px' }}>
-                            🛡️ {directSafetyAdvice.text}
-                          </span>
-                          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
-                            <button
-                              type="button"
-                              className="btn btn-primary"
-                              style={{ height: '24px', fontSize: '11px', padding: '0 8px' }}
-                              onClick={() => setMaxConnections(directSafetyAdvice.threads)}
-                            >
-                              套用建議 {directSafetyAdvice.threads} 線程
-                            </button>
-                            <button
-                              type="button"
-                              className="btn"
-                              style={{ height: '24px', fontSize: '11px', padding: '0 8px' }}
-                              onClick={() => setCloudSafetyOpen(true)}
-                            >
-                              安全規則
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="form-row-2">
-                      <div className="form-field">
-                        <label>單任務限速 (MB/s，0 = 不限速)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step={0.5}
-                          value={speedLimitMb}
-                          onChange={(e) => setSpeedLimitMb(Math.max(0, Number(e.target.value)))}
-                          className="input-control num-tabular"
-                        />
-                      </div>
-                      <div className="form-field">
-                        <label>預期 SHA-256 校驗碼 (選填)</label>
-                        <input
-                          type="text"
-                          placeholder="64 位元十六進位雜湊值"
-                          value={expectedSha256}
-                          onChange={(e) => setExpectedSha256(e.target.value)}
-                          className="input-control mono"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="form-row-2">
-                      <div className="form-field">
-                        <label>Referer (防盜連來源網址)</label>
-                        <input
-                          type="text"
-                          placeholder="https://source-site.com/"
-                          value={referer}
-                          onChange={(e) => setReferer(e.target.value)}
-                          className="input-control mono"
-                        />
-                      </div>
-                      <div className="form-field">
-                        <label>Cookie (登入態授權標頭)</label>
-                        <input
-                          type="text"
-                          placeholder="session_id=..."
-                          value={cookie}
-                          onChange={(e) => setCookie(e.target.value)}
-                          className="input-control mono"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="form-field">
-                      <label>自訂 User-Agent (選填)</label>
-                      <input
-                        type="text"
-                        placeholder="預設模擬最新 Edge / Chrome"
-                        value={userAgent}
-                        onChange={(e) => setUserAgent(e.target.value)}
-                        className="input-control mono"
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '18px', flexWrap: 'wrap' }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px' }}>
-                        <input
-                          type="checkbox"
-                          checked={forceMax}
-                          onChange={(e) => setForceMax(e.target.checked)}
-                        />
-                        強制開滿設定線程數 (忽略檔案大小智慧配額)
-                      </label>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px' }}>
-                        <input
-                          type="checkbox"
-                          checked={startImmediately}
-                          onChange={(e) => setStartImmediately(e.target.checked)}
-                        />
-                        加入後立即啟動下載
-                      </label>
-                    </div>
-                  </div>
-                )}
-                {renderAutoUploadSelector()}
-              </>
+              <DirectDownloadTab
+                url={url}
+                setUrl={setUrl}
+                filename={filename}
+                setFilename={setFilename}
+                saveDir={saveDir}
+                setSaveDir={setSaveDir}
+                category={category}
+                setCategory={setCategory}
+                maxConnections={maxConnections}
+                setMaxConnections={setMaxConnections}
+                forceMax={forceMax}
+                setForceMax={setForceMax}
+                speedLimitMb={speedLimitMb}
+                setSpeedLimitMb={setSpeedLimitMb}
+                cookie={cookie}
+                setCookie={setCookie}
+                referer={referer}
+                setReferer={setReferer}
+                userAgent={userAgent}
+                setUserAgent={setUserAgent}
+                extraHeaders={extraHeaders}
+                setExtraHeaders={setExtraHeaders}
+                expectedSha256={expectedSha256}
+                setExpectedSha256={setExpectedSha256}
+                startImmediately={startImmediately}
+                setStartImmediately={setStartImmediately}
+                showAdvanced={showAdvanced}
+                setShowAdvanced={setShowAdvanced}
+                probing={probing}
+                probeInfo={probeInfo}
+                probeError={probeError}
+                gdriveFolderLoading={gdriveFolderLoading}
+                gdriveFolderResult={gdriveFolderResult}
+                gdriveFolderError={gdriveFolderError}
+                gdriveSelectedIds={gdriveSelectedIds}
+                setGdriveSelectedIds={setGdriveSelectedIds}
+                directSafetyAdvice={directSafetyAdvice}
+                autoUploadState={autoUploadState}
+                onAutoUploadChange={handleAutoUploadChange}
+                onPickSaveDir={handlePickSaveDir}
+                onFillLabPreset={fillLabPreset}
+                onSwitchToMedia={(u) => {
+                  setMediaUrl(u);
+                  setTab('media');
+                }}
+                onOpenCloudSafety={() => setCloudSafetyOpen(true)}
+              />
             )}
 
             {tab === 'media' && (
-              <>
-                <div className="panel-box" style={{ padding: '10px 12px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                    <div style={{ fontSize: '12px' }}>
-                      <strong>影音解析核心狀態：</strong>
-                      <span className={`badge ${mediaTools?.ytDlpInstalled ? 'badge-success' : 'badge-warning'}`} style={{ marginLeft: '6px' }}>
-                        yt-dlp {mediaTools?.ytDlpInstalled ? mediaTools.ytDlpVersion ?? '已安裝' : '未安裝'}
-                      </span>
-                      <span className={`badge ${mediaTools?.ffmpegInstalled ? 'badge-success' : 'badge-warning'}`} style={{ marginLeft: '6px' }}>
-                        ffmpeg {mediaTools?.ffmpegInstalled ? '已就緒' : '未安裝 (合併4K需使用)'}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ height: '27px', fontSize: '11.5px' }}
-                      disabled={installingMediaTools}
-                      onClick={() => void handleInstallTools()}
-                    >
-                      {installingMediaTools ? <Loader2 size={12} /> : <RefreshCw size={12} />}
-                      {installingMediaTools
-                        ? `安裝中 ${Math.round(installProgress?.percent ?? 0)}%...`
-                        : mediaTools?.ytDlpInstalled && mediaTools?.ffmpegInstalled
-                          ? '更新影音核心'
-                          : '一鍵安裝影音核心'}
-                    </button>
-                  </div>
-                  {installingMediaTools && (
-                    <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', gap: '8px' }}>
-                        <span style={{ color: 'var(--text-secondary)' }}>
-                          {installProgress?.stage || '正在連線下載影音核心元件...'}
-                        </span>
-                        <span className="num-tabular" style={{ color: 'var(--accent-text)', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                          {installProgress && installProgress.totalBytes > 0
-                            ? `${formatBytes(installProgress.downloadedBytes)} / ${formatBytes(installProgress.totalBytes)} (${Math.round(installProgress.percent)}%)`
-                            : `${Math.round(installProgress?.percent ?? 0)}%`}
-                        </span>
-                      </div>
-                      <div className="progress-track" style={{ height: '6px' }}>
-                        <div
-                          className="progress-fill"
-                          style={{
-                            width: `${Math.max(3, Math.min(100, Math.round(installProgress?.percent ?? 5)))}%`,
-                            transition: 'width 200ms ease',
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
-                  {mediaInstallError && (
-                    <div style={{ fontSize: '11.5px', color: 'var(--status-danger)', marginTop: '6px' }}>{mediaInstallError}</div>
-                  )}
-                </div>
-
-                <div className="form-field">
-                  <label>YouTube / B站 / TikTok / X / IG / HLS(.m3u8) 網址</label>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <input
-                      type="url"
-                      required
-                      autoFocus
-                      placeholder="https://www.youtube.com/watch?v=..."
-                      value={mediaUrl}
-                      onChange={(e) => setMediaUrl(e.target.value)}
-                      className="input-control mono"
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={mediaProbing || !mediaUrl.trim()}
-                      onClick={() => void handleProbeMedia()}
-                    >
-                      {mediaProbing ? <Loader2 size={14} /> : <Search size={14} />}
-                      {mediaProbing ? '解析中...' : '解析畫質'}
-                    </button>
-                  </div>
-                </div>
-
-                {mediaError && <div className="alert-banner danger">{mediaError}</div>}
-
-                {mediaResult && (
-                  <div className="media-preview-card">
-                    {mediaResult.thumbnail && (
-                      <img src={mediaResult.thumbnail} alt="" referrerPolicy="no-referrer" className="media-thumb" />
-                    )}
-                    <div className="media-preview-meta">
-                      <div className="media-preview-title">{mediaResult.title}</div>
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '11.5px', color: 'var(--text-secondary)' }}>
-                        <span className="badge badge-accent">{mediaResult.extractor}</span>
-                        {mediaResult.uploader && <span>{mediaResult.uploader}</span>}
-                        <span>· {formatDuration(mediaResult.durationSecs)}</span>
-                        {mediaResult.isPlaylist && (
-                          <span className="badge badge-warning">
-                            播放清單 ({mediaResult.playlistCount ?? '?'} 部)
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {mediaResult?.playlistItems && mediaResult.playlistItems.length > 1 && (
-                  <div className="panel-box" style={{ display: 'grid', gap: '8px', fontSize: '12px' }}>
-                    <div className="panel-box-header">
-                      <span>
-                        播放清單選集（已選 {selectedPlaylistUrls.length} / {mediaResult.playlistItems.length} 部）
-                      </span>
-                      <div style={{ display: 'flex', gap: '6px' }}>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ height: '24px', padding: '0 8px', fontSize: '11px' }}
-                          onClick={() =>
-                            setSelectedPlaylistUrls(mediaResult.playlistItems!.map((i) => i.url))
-                          }
-                        >
-                          全選
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ height: '24px', padding: '0 8px', fontSize: '11px' }}
-                          onClick={() => setSelectedPlaylistUrls([])}
-                        >
-                          全不選
-                        </button>
-                      </div>
-                    </div>
-                    <div
-                      style={{
-                        maxHeight: '165px',
-                        overflowY: 'auto',
-                        display: 'grid',
-                        gap: '4px',
-                        paddingRight: '4px',
-                      }}
-                    >
-                      {mediaResult.playlistItems.map((ep) => {
-                        const checked = selectedPlaylistUrls.includes(ep.url);
-                        return (
-                          <label
-                            key={`${ep.index}-${ep.url}`}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: '8px',
-                              padding: '4px 6px',
-                              borderRadius: '6px',
-                              background: checked ? 'var(--accent-soft)' : 'transparent',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-                              <input
-                                type="checkbox"
-                                className="task-checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setSelectedPlaylistUrls((prev) =>
-                                    prev.includes(ep.url)
-                                      ? prev.filter((u) => u !== ep.url)
-                                      : [...prev, ep.url],
-                                  )
-                                }
-                              />
-                              <span className="num-tabular" style={{ color: 'var(--text-muted)' }}>
-                                #{ep.index}
-                              </span>
-                              <span
-                                style={{
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                                title={ep.title}
-                              >
-                                {ep.title}
-                              </span>
-                            </span>
-                            {ep.durationSecs !== null && (
-                              <span className="num-tabular" style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
-                                {formatDuration(ep.durationSecs)}
-                              </span>
-                            )}
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="form-field">
-                  <label>選擇畫質 / 純音訊格式</label>
-                  <div className="format-grid">
-                    {(mediaResult?.formats ?? [
-                      {
-                        formatId: 'best-auto',
-                        label: '最佳可用畫質 (自動合併音畫) · MP4',
-                        ext: 'mp4',
-                        resolution: 'Auto',
-                        fps: null,
-                        filesizeApprox: null,
-                        vcodec: null,
-                        acodec: null,
-                        isAudioOnly: false,
-                        selector: 'bestvideo+bestaudio/best',
-                      },
-                      {
-                        formatId: 'audio-mp3',
-                        label: '純音訊萃取 (最高音質) · MP3',
-                        ext: 'mp3',
-                        resolution: null,
-                        fps: null,
-                        filesizeApprox: null,
-                        vcodec: null,
-                        acodec: null,
-                        isAudioOnly: true,
-                        selector: 'bestaudio/best',
-                      },
-                      {
-                        formatId: 'audio-m4a',
-                        label: '純音訊原音封裝 · M4A',
-                        ext: 'm4a',
-                        resolution: null,
-                        fps: null,
-                        filesizeApprox: null,
-                        vcodec: null,
-                        acodec: null,
-                        isAudioOnly: true,
-                        selector: 'bestaudio[ext=m4a]/bestaudio/best',
-                      },
-                    ]).map((fmt) => (
-                      <button
-                        key={fmt.formatId}
-                        type="button"
-                        className={`format-card ${selectedFormatId === fmt.formatId ? 'active' : ''}`}
-                        onClick={() => setSelectedFormatId(fmt.formatId)}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '12px' }}>
-                          {fmt.isAudioOnly ? <Music size={13} /> : <Video size={13} />}
-                          <span>{fmt.label}</span>
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                          {fmt.filesizeApprox ? `約 ${formatBytes(fmt.filesizeApprox)}` : `格式 .${fmt.ext}`}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="form-row-2">
-                  <div className="form-field">
-                    <label>儲存檔名 (選填，自動套用影片標題)</label>
-                    <input
-                      type="text"
-                      placeholder="留空依影片標題命名"
-                      value={mediaTitle}
-                      onChange={(e) => setMediaTitle(e.target.value)}
-                      className="input-control"
-                    />
-                  </div>
-                  <div className="form-field">
-                    <label>儲存目錄</label>
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                      <input
-                        type="text"
-                        value={saveDir}
-                        onChange={(e) => setSaveDir(e.target.value)}
-                        className="input-control mono"
-                      />
-                      {inTauri && (
-                        <button type="button" className="btn" onClick={() => void handlePickSaveDir()}>
-                          <FolderOpen size={14} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '12px' }}>
-                  <input
-                    type="checkbox"
-                    checked={embedSubtitles}
-                    onChange={(e) => setEmbedSubtitles(e.target.checked)}
-                  />
-                  下載並內嵌多語系字幕 (繁中 / 簡中 / 英文，需已安裝 ffmpeg)
-                </label>
-                {renderAutoUploadSelector()}
-              </>
+              <MediaParseTab
+                mediaUrl={mediaUrl}
+                setMediaUrl={setMediaUrl}
+                mediaTitle={mediaTitle}
+                setMediaTitle={setMediaTitle}
+                saveDir={saveDir}
+                setSaveDir={setSaveDir}
+                mediaTools={mediaTools}
+                installingMediaTools={installingMediaTools}
+                installProgress={installProgress}
+                mediaInstallError={mediaInstallError}
+                mediaProbing={mediaProbing}
+                mediaResult={mediaResult}
+                mediaError={mediaError}
+                selectedFormatId={selectedFormatId}
+                setSelectedFormatId={setSelectedFormatId}
+                selectedPlaylistUrls={selectedPlaylistUrls}
+                setSelectedPlaylistUrls={setSelectedPlaylistUrls}
+                embedSubtitles={embedSubtitles}
+                setEmbedSubtitles={setEmbedSubtitles}
+                autoUploadState={autoUploadState}
+                onAutoUploadChange={handleAutoUploadChange}
+                onInstallTools={handleInstallTools}
+                onProbeMedia={handleProbeMedia}
+                onPickSaveDir={handlePickSaveDir}
+              />
             )}
 
             {tab === 'batch' && (
-              <>
-                <div className="alert-banner info">
-                  <span>
-                    每行貼上一個下載網址，或使用數字通配符例如{' '}
-                    <span className="mono">https://cdn.example.com/data_[01-12].zip</span>{' '}
-                    自動展開成連續任務。
-                  </span>
-                </div>
-
-                <div className="form-field">
-                  <label>
-                    <span>批次下載網址清單</span>
-                    <span className="badge badge-accent num-tabular">
-                      共辨識 {expandedBatchUrls.length} 個有效連結
-                    </span>
-                  </label>
-                  <textarea
-                    rows={7}
-                    autoFocus
-                    placeholder={'https://example.com/part_01.zip\nhttps://example.com/part_[02-05].zip'}
-                    value={batchText}
-                    onChange={(e) => setBatchText(e.target.value)}
-                    className="textarea-control mono"
-                  />
-                </div>
-
-                <div className="form-row-2">
-                  <div className="form-field">
-                    <label>儲存目錄</label>
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                      <input
-                        type="text"
-                        value={saveDir}
-                        onChange={(e) => setSaveDir(e.target.value)}
-                        className="input-control mono"
-                      />
-                      {inTauri && (
-                        <button type="button" className="btn" onClick={() => void handlePickSaveDir()}>
-                          <FolderOpen size={14} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="form-field">
-                    <label>單任務最大線程數 ({batchThreads})</label>
-                    <input
-                      type="range"
-                      min={1}
-                      max={64}
-                      value={batchThreads}
-                      onChange={(e) => setBatchThreads(Number(e.target.value))}
-                      className="range-slider"
-                    />
-                  </div>
-                </div>
-              </>
+              <BatchImportTab
+                batchText={batchText}
+                setBatchText={setBatchText}
+                expandedBatchUrls={expandedBatchUrls}
+                saveDir={saveDir}
+                setSaveDir={setSaveDir}
+                batchThreads={batchThreads}
+                setBatchThreads={setBatchThreads}
+                onPickSaveDir={handlePickSaveDir}
+              />
             )}
 
             {tab === 'grabber' && (
-              <>
-                <div className="form-field">
-                  <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                    <span>輸入要掃描的網頁 / OpenList / Alist 網址 (自動擷取檔案、影音、壓縮檔與子目錄)</span>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ height: '24px', fontSize: '11px', padding: '0 8px' }}
-                      onClick={() => setCloudSafetyOpen(true)}
-                    >
-                      <ShieldCheck size={12} /> 爬蟲與線程規則
-                    </button>
-                  </label>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <input
-                      type="text"
-                      autoFocus
-                      placeholder="https://openlist.chenqunxue.com/ 或 https://example.com/downloads/"
-                      value={grabUrl}
-                      onChange={(e) => setGrabUrl(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void runGrabber();
-                        }
-                      }}
-                      className="input-control mono"
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={grabLoading || !grabUrl.trim()}
-                      onClick={() => void runGrabber()}
-                      style={{ flexShrink: 0 }}
-                    >
-                      {grabLoading ? <Loader2 size={14} /> : <Search size={14} />}
-                      掃描全頁連結
-                    </button>
-                  </div>
-                </div>
-
-                <div className="form-row-2">
-                  <div className="form-field" style={{ marginBottom: 0 }}>
-                    <label>OpenList / Alist 目錄存取密碼 (選填)</label>
-                    <input
-                      type="password"
-                      placeholder="公開目錄留空即可"
-                      value={grabPassword}
-                      onChange={(e) => setGrabPassword(e.target.value)}
-                      className="input-control"
-                    />
-                  </div>
-                  <div className="form-field" style={{ marginBottom: 0 }}>
-                    <label>子資料夾遞迴掃描深度 (OpenList / Alist)</label>
-                    <select
-                      className="select-control"
-                      value={grabMaxDepth}
-                      onChange={(e) => setGrabMaxDepth(Number(e.target.value))}
-                    >
-                      <option value={0}>僅當前資料夾（最快速，防限流）</option>
-                      <option value={1}>向下遞迴 1 層子資料夾（推薦）</option>
-                      <option value={2}>向下遞迴 2 層子資料夾</option>
-                      <option value={3}>向下遞迴 3 層子資料夾（檔案多較耗時）</option>
-                    </select>
-                  </div>
-                </div>
-
-                {grabError && <div className="alert-banner danger">{grabError}</div>}
-
-                {grabResult && (
-                  <>
-                    <div
-                      className="panel-box"
-                      style={{ padding: '8px 10px', display: 'grid', gap: '8px' }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <span className="badge badge-success">
-                            {grabResult.detectedEngine === 'openlist'
-                              ? 'OpenList / Alist API 智能爬蟲'
-                              : '一般網頁靜態＋動態連結爬蟲'}
-                          </span>
-                          <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                            共發現 {grabResult.items.length} 個檔案 · 已篩選 {filteredGrabItems.length} 個
-                          </span>
-                        </div>
-
-                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                          <input
-                            type="text"
-                            placeholder="關鍵字過濾檔名或路徑..."
-                            value={grabSearchText}
-                            onChange={(e) => setGrabSearchText(e.target.value)}
-                            className="input-control"
-                            style={{ width: '185px', minHeight: '28px', padding: '3px 8px', fontSize: '12px' }}
-                          />
-                          <button
-                            type="button"
-                            className="btn"
-                            style={{ height: '28px', fontSize: '11.5px', whiteSpace: 'nowrap' }}
-                            onClick={() => {
-                              const visUrls = filteredGrabItems.map((it) => it.url);
-                              const allChecked =
-                                visUrls.length > 0 && visUrls.every((u) => grabSelectedUrls.includes(u));
-                              if (allChecked) {
-                                setGrabSelectedUrls((prev) => prev.filter((u) => !visUrls.includes(u)));
-                              } else {
-                                setGrabSelectedUrls((prev) => Array.from(new Set([...prev, ...visUrls])));
-                              }
-                            }}
-                          >
-                            全選 / 取消目前結果
-                          </button>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                        {[
-                          { id: 'all', label: `全部分類 (${grabResult.items.length})` },
-                          { id: 'archive', label: '壓縮檔' },
-                          { id: 'video', label: '影音' },
-                          { id: 'audio', label: '音樂' },
-                          { id: 'application', label: '程式' },
-                          { id: 'diskImage', label: '映像檔' },
-                          { id: 'document', label: '文件/字幕' },
-                          { id: 'image', label: '圖片' },
-                        ].map((g) => (
-                          <button
-                            key={g.id}
-                            type="button"
-                            className={`btn ${grabGroupFilter === g.id ? 'btn-primary' : ''}`}
-                            style={{ height: '25px', fontSize: '11.5px', padding: '0 9px' }}
-                            onClick={() => setGrabGroupFilter(g.id)}
-                          >
-                            {g.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {grabExtCounts.length > 0 && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', paddingTop: '2px', borderTop: '1px solid var(--border-subtle)' }}>
-                          <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginRight: '2px' }}>
-                            精確副檔名多選：
-                          </span>
-                          {grabSelectedExts.length > 0 && (
-                            <button
-                              type="button"
-                              className="btn"
-                              style={{ height: '23px', fontSize: '11px', padding: '0 7px' }}
-                              onClick={() => setGrabSelectedExts([])}
-                            >
-                              清除篩選
-                            </button>
-                          )}
-                          {grabExtCounts.map(([ext, cnt]) => {
-                            const active = grabSelectedExts.includes(ext);
-                            return (
-                              <button
-                                key={ext}
-                                type="button"
-                                className={`btn ${active ? 'btn-primary' : ''}`}
-                                style={{ height: '23px', fontSize: '11px', padding: '0 8px', textTransform: 'uppercase' }}
-                                onClick={() =>
-                                  setGrabSelectedExts((prev) =>
-                                    active ? prev.filter((x) => x !== ext) : [...prev, ext],
-                                  )
-                                }
-                              >
-                                .{ext} ({cnt})
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    <div
-                      style={{
-                        border: '1px solid var(--border-subtle)',
-                        borderRadius: '10px',
-                        maxHeight: '220px',
-                        overflowY: 'auto',
-                        background: 'var(--bg-sidebar)',
-                      }}
-                    >
-                      {filteredGrabItems.length === 0 ? (
-                        <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>
-                          目前分類或副檔名條件下沒有符合的檔案連結。
-                        </div>
-                      ) : (
-                        filteredGrabItems.map((it) => {
-                          const checked = grabSelectedUrls.includes(it.url);
-                          return (
-                            <label
-                              key={it.url}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '8px',
-                                padding: '6px 10px',
-                                borderBottom: '1px solid var(--border-subtle)',
-                                cursor: 'pointer',
-                                fontSize: '12px',
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setGrabSelectedUrls((prev) =>
-                                    checked ? prev.filter((u) => u !== it.url) : [...prev, it.url],
-                                  )
-                                }
-                              />
-                              <span className="badge badge-accent" style={{ textTransform: 'uppercase', flexShrink: 0 }}>
-                                .{it.ext}
-                              </span>
-                              <span
-                                style={{
-                                  flex: 1,
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                                title={`${it.sourcePath ? `${it.sourcePath} — ` : ''}${it.url}`}
-                              >
-                                {it.sourcePath && it.sourcePath !== '/' ? `${it.sourcePath}/` : ''}
-                                {it.filename}
-                              </span>
-                              {typeof it.sizeBytes === 'number' && it.sizeBytes > 0 && (
-                                <span className="num-tabular" style={{ color: 'var(--text-muted)', fontSize: '11px', flexShrink: 0 }}>
-                                  {formatBytes(it.sizeBytes)}
-                                </span>
-                              )}
-                            </label>
-                          );
-                        })
-                      )}
-                    </div>
-                  </>
-                )}
-              </>
+              <SiteGrabberTab
+                grabUrl={grabUrl}
+                setGrabUrl={setGrabUrl}
+                grabPassword={grabPassword}
+                setGrabPassword={setGrabPassword}
+                grabMaxDepth={grabMaxDepth}
+                setGrabMaxDepth={setGrabMaxDepth}
+                grabLoading={grabLoading}
+                grabResult={grabResult}
+                grabError={grabError}
+                grabGroupFilter={grabGroupFilter}
+                setGrabGroupFilter={setGrabGroupFilter}
+                grabSelectedExts={grabSelectedExts}
+                setGrabSelectedExts={setGrabSelectedExts}
+                grabSearchText={grabSearchText}
+                setGrabSearchText={setGrabSearchText}
+                grabSelectedUrls={grabSelectedUrls}
+                setGrabSelectedUrls={setGrabSelectedUrls}
+                grabExtCounts={grabExtCounts}
+                filteredGrabItems={filteredGrabItems}
+                onRunGrabber={runGrabber}
+                onOpenCloudSafety={() => setCloudSafetyOpen(true)}
+              />
             )}
 
             {submitError && <div className="alert-banner danger">{submitError}</div>}

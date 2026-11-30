@@ -1,4 +1,7 @@
-use crate::disk::{compute_file_sha256, finalize_part_file, BufferedSegmentWriter, RandomAccessFile};
+use crate::disk::{
+    compute_file_md5, compute_file_sha256, finalize_part_file, parse_expected_hash,
+    BufferedSegmentWriter, RandomAccessFile,
+};
 use crate::limiter::{HostPool, TokenBucketLimiter};
 use crate::models::{
     compute_smart_connections, Category, DownloadTask, EngineSettings, LogLevel, ProbeRequest,
@@ -25,6 +28,13 @@ pub const MAX_LOG_ENTRIES: usize = 250;
 pub const SPEED_HISTORY_LEN: usize = 60;
 pub const MAX_WORKER_RETRIES: u32 = 8;
 
+pub const SLOW_TAIL_MAX_REM_BYTES: u64 = 16 * 1024 * 1024; // 16 MB
+pub const SLOW_TAIL_MIN_REM_BYTES: u64 = 64 * 1024; // 64 KB
+pub const SLOW_TAIL_RATIO: f64 = 0.15; // 15% of active peer average EWMA speed
+pub const SLOW_TAIL_MIN_AVG_BPS: u64 = 128 * 1024; // 128 KB/s floor
+pub const SLOW_TAIL_DURATION_MS: u64 = 3000; // 3s sustained slow tail
+pub const SLOW_TAIL_WARMUP_MS: u64 = 2000; // 2s warmup before evaluating
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -41,6 +51,10 @@ pub struct LiveSegment {
     pub ema_speed_bps: AtomicU64,
     pub retries: AtomicU32,
     pub assigned: AtomicBool,
+    pub started_at_ms: AtomicU64,
+    pub slow_since_ms: AtomicU64,
+    pub seg_cancel: Mutex<Option<CancellationToken>>,
+    pub ejected: AtomicBool,
     pub state: Mutex<(SegmentState, String)>,
 }
 
@@ -55,6 +69,10 @@ impl LiveSegment {
             ema_speed_bps: AtomicU64::new(0),
             retries: AtomicU32::new(0),
             assigned: AtomicBool::new(false),
+            started_at_ms: AtomicU64::new(0),
+            slow_since_ms: AtomicU64::new(0),
+            seg_cancel: Mutex::new(None),
+            ejected: AtomicBool::new(false),
             state: Mutex::new((state, detail.to_string())),
         })
     }
@@ -349,13 +367,34 @@ fn is_non_retryable_error(err_str: &str) -> bool {
         || lower.contains("410")
         || lower.contains("剩餘空間不足")
         || lower.contains("略過重複")
+        || lower.contains("校驗不符")
+}
+
+fn is_transient_network_error(err_str: &str) -> bool {
+    let lower = err_str.to_ascii_lowercase();
+    lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("connect")
+        || lower.contains("dns")
+        || lower.contains("network")
+        || lower.contains("reset")
+        || lower.contains("eof")
+        || lower.contains("broken pipe")
+        || lower.contains("網路連線中斷")
+        || lower.contains("串流讀取中斷")
+        || lower.contains("連線提早結束")
+        || lower.contains("無法連線")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
 }
 
 /// Executes the complete download lifecycle for a single `ManagedTask`:
-/// Probe -> NTFS Sparse Setup -> Gradual Ramp-up -> Dynamic Work-Stealing -> SHA-256 Verify -> Atomic Rename.
+/// Probe -> NTFS Sparse Setup -> Gradual Ramp-up -> Dynamic Work-Stealing -> Hash Verify -> Atomic Rename.
 pub async fn run_task_coordinator(task: Arc<ManagedTask>, deps: Arc<CoordinatorDeps>) {
     let token = CancellationToken::new();
     *task.cancel_token.lock() = Some(token.clone());
+    task.meta.write().network_interrupted = false;
 
     let mut attempt: u8 = 0;
     let result = loop {
@@ -393,6 +432,7 @@ pub async fn run_task_coordinator(task: Arc<ManagedTask>, deps: Arc<CoordinatorD
 
     match result {
         Ok(Outcome::Completed) => {
+            task.meta.write().network_interrupted = false;
             task.push_log(
                 LogLevel::Success,
                 "Coordinator",
@@ -405,6 +445,7 @@ pub async fn run_task_coordinator(task: Arc<ManagedTask>, deps: Arc<CoordinatorD
                 m.status = TaskStatus::Paused;
             }
             m.speed_bps = 0;
+            m.network_interrupted = false;
             drop(m);
             task.push_log(
                 LogLevel::Info,
@@ -420,13 +461,27 @@ pub async fn run_task_coordinator(task: Arc<ManagedTask>, deps: Arc<CoordinatorD
                 }
             } else {
                 let err_str = format!("{err:#}");
-                {
-                    let mut m = task.meta.write();
-                    m.status = TaskStatus::Error;
-                    m.error_message = Some(err_str.clone());
-                    m.speed_bps = 0;
+                let auto_recover = deps.settings.read().auto_resume_on_network_recovery;
+                if auto_recover && !is_non_retryable_error(&err_str) && is_transient_network_error(&err_str) {
+                    let msg = format!("網路中斷，等待連線恢復後自動續傳: {err_str}");
+                    {
+                        let mut m = task.meta.write();
+                        m.status = TaskStatus::Paused;
+                        m.network_interrupted = true;
+                        m.error_message = Some(msg.clone());
+                        m.speed_bps = 0;
+                    }
+                    task.push_log(LogLevel::Warn, "NetworkRecovery", format!("🌐 {msg}"));
+                } else {
+                    {
+                        let mut m = task.meta.write();
+                        m.status = TaskStatus::Error;
+                        m.network_interrupted = false;
+                        m.error_message = Some(err_str.clone());
+                        m.speed_bps = 0;
+                    }
+                    task.push_log(LogLevel::Error, "Coordinator", format!("❌ 任務失敗: {err_str}"));
                 }
-                task.push_log(LogLevel::Error, "Coordinator", format!("❌ 任務失敗: {err_str}"));
             }
         }
     }
@@ -666,6 +721,7 @@ async fn execute_task_inner(
     let mut ramp_idx: usize = if gradual_ramp { 0 } else { ramp_steps.len() - 1 };
     let mut last_ramp_advance = std::time::Instant::now();
     let mut last_db_checkpoint = std::time::Instant::now();
+    let mut last_slow_tail_check = std::time::Instant::now();
 
     let mut worker_handles = tokio::task::JoinSet::new();
 
@@ -724,6 +780,14 @@ async fn execute_task_inner(
             } else {
                 break;
             }
+        }
+
+        // #07 Slow-Tail Ejection & Hedged Racing check every 500ms
+        if last_slow_tail_check.elapsed() >= Duration::from_millis(500) {
+            if deps.settings.read().slow_tail_ejection_enabled && supports_range && total_bytes > 0 {
+                let _ejected = evaluate_slow_tail_ejection(&task, now_ms());
+            }
+            last_slow_tail_check = std::time::Instant::now();
         }
 
         // Periodic SQLite WAL checkpoint every 500ms
@@ -806,33 +870,66 @@ async fn execute_task_inner(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or(filename);
 
-    // Compute SHA-256 automatically if expected_sha256 is set OR file <= 256 MB
-    let (expected_sha, should_hash) = {
+    // Compute hash automatically if expected_hash/expected_sha256 is set OR file <= 256 MB
+    let (expected_raw, should_hash) = {
         let m = task.meta.read();
-        let expected = m.expected_sha256.clone().filter(|s| !s.trim().is_empty());
+        let expected = m
+            .expected_hash
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| m.expected_sha256.clone().filter(|s| !s.trim().is_empty()));
         let auto_hash = expected.is_some() || m.total_bytes <= 256 * 1024 * 1024;
         (expected, auto_hash)
     };
 
     if should_hash {
-        task.push_log(LogLevel::Info, "Verifier", "正在執行串流 SHA-256 完整性雜湊計算...");
-        let digest = compute_file_sha256(final_path.clone()).await?;
-        let verified = expected_sha
-            .as_ref()
-            .map(|exp| exp.trim().eq_ignore_ascii_case(&digest));
-
-        if let Some(false) = verified {
-            anyhow::bail!(
-                "SHA-256 校驗不符！預期: {}，實際: {}",
-                expected_sha.unwrap_or_default(),
-                digest
+        if let Some(ref raw_exp) = expected_raw {
+            let (algo, exp_hex) = parse_expected_hash(raw_exp)?;
+            task.push_log(
+                LogLevel::Info,
+                "Verifier",
+                format!("正在執行串流 {} 完整性雜湊校驗...", algo.to_ascii_uppercase()),
             );
+            let digest = if algo == "md5" {
+                compute_file_md5(final_path.clone()).await?
+            } else {
+                compute_file_sha256(final_path.clone()).await?
+            };
+            let matched = exp_hex.eq_ignore_ascii_case(&digest);
+            if !matched {
+                anyhow::bail!(
+                    "{} 校驗不符！預期: {}，實際: {}",
+                    algo.to_ascii_uppercase(),
+                    exp_hex,
+                    digest
+                );
+            }
+            let mut m = task.meta.write();
+            m.computed_hash = Some(digest.clone());
+            m.hash_algorithm = Some(algo.to_string());
+            m.hash_verified = Some(true);
+            if algo == "sha256" {
+                m.computed_sha256 = Some(digest.clone());
+                m.sha256_verified = Some(true);
+            }
+            drop(m);
+            task.push_log(
+                LogLevel::Success,
+                "Verifier",
+                format!("{}: {digest}", algo.to_ascii_uppercase()),
+            );
+        } else {
+            task.push_log(LogLevel::Info, "Verifier", "正在執行串流 SHA-256 完整性雜湊計算...");
+            let digest = compute_file_sha256(final_path.clone()).await?;
+            let mut m = task.meta.write();
+            m.computed_sha256 = Some(digest.clone());
+            m.sha256_verified = Some(true);
+            m.computed_hash = Some(digest.clone());
+            m.hash_algorithm = Some("sha256".to_string());
+            m.hash_verified = Some(true);
+            drop(m);
+            task.push_log(LogLevel::Success, "Verifier", format!("SHA-256: {digest}"));
         }
-        let mut m = task.meta.write();
-        m.computed_sha256 = Some(digest.clone());
-        m.sha256_verified = verified.or(Some(true));
-        drop(m);
-        task.push_log(LogLevel::Success, "Verifier", format!("SHA-256: {digest}"));
     }
 
     {
@@ -866,10 +963,100 @@ fn claim_next_idle_segment(
             continue;
         }
         s.assigned.store(true, Ordering::Release);
+        s.retries.store(0, Ordering::Release);
+        s.slow_since_ms.store(0, Ordering::Release);
+        s.ejected.store(false, Ordering::Release);
         s.set_state(SegmentState::Connecting, "建立連線中");
         return Some(s.clone());
     }
     None
+}
+
+/// Evaluates all assigned downloading segments for sustained slow-tail stalls (#07).
+/// Returns the IDs of segments ejected so a fresh hedged/replacement worker can take over `[cur, end)`.
+pub fn evaluate_slow_tail_ejection(task: &Arc<ManagedTask>, now: u64) -> Vec<u32> {
+    let segs = task.segments.lock();
+    let mut sum_bps: u64 = 0;
+    let mut peer_count: u64 = 0;
+    let mut assigned_count: usize = 0;
+
+    for s in segs.iter() {
+        if !s.assigned.load(Ordering::Acquire) {
+            continue;
+        }
+        assigned_count += 1;
+        let st = s.state.lock().0;
+        if st != SegmentState::Downloading {
+            continue;
+        }
+        let started = s.started_at_ms.load(Ordering::Relaxed);
+        let spd = s.ema_speed_bps.load(Ordering::Relaxed);
+        if started > 0 && now.saturating_sub(started) >= SLOW_TAIL_WARMUP_MS && spd > 0 {
+            sum_bps = sum_bps.saturating_add(spd);
+            peer_count += 1;
+        }
+    }
+
+    if peer_count == 0 || (assigned_count <= 1 && task.effective_max.load(Ordering::Acquire) <= 1) {
+        return Vec::new();
+    }
+    let avg_bps = sum_bps / peer_count;
+    if avg_bps < SLOW_TAIL_MIN_AVG_BPS {
+        for s in segs.iter() {
+            s.slow_since_ms.store(0, Ordering::Release);
+        }
+        return Vec::new();
+    }
+
+    let threshold = ((avg_bps as f64) * SLOW_TAIL_RATIO) as u64;
+    let mut ejected_ids = Vec::new();
+
+    for s in segs.iter() {
+        if !s.assigned.load(Ordering::Acquire) || s.ejected.load(Ordering::Acquire) {
+            continue;
+        }
+        let st = s.state.lock().0;
+        if st != SegmentState::Downloading {
+            continue;
+        }
+        let started = s.started_at_ms.load(Ordering::Relaxed);
+        if started == 0 || now.saturating_sub(started) < SLOW_TAIL_WARMUP_MS {
+            continue;
+        }
+        let cur = s.current.load(Ordering::Acquire);
+        let end = s.end.load(Ordering::Acquire);
+        let rem = end.saturating_sub(cur);
+        let spd = s.ema_speed_bps.load(Ordering::Relaxed);
+
+        if rem > SLOW_TAIL_MIN_REM_BYTES && rem < SLOW_TAIL_MAX_REM_BYTES && spd < threshold {
+            let slow_start = s.slow_since_ms.load(Ordering::Acquire);
+            if slow_start == 0 {
+                s.slow_since_ms.store(now, Ordering::Release);
+            } else if now.saturating_sub(slow_start) >= SLOW_TAIL_DURATION_MS {
+                s.ejected.store(true, Ordering::Release);
+                if let Some(tok) = s.seg_cancel.lock().take() {
+                    tok.cancel();
+                }
+                task.dynamic_splits.fetch_add(1, Ordering::Relaxed);
+                ejected_ids.push(s.id);
+                task.push_log(
+                    LogLevel::Warn,
+                    "SlowTail",
+                    format!(
+                        "⚡ 慢速尾段驅逐競速：Worker #{} 剩餘 {:.2} MB 速率過低 ({:.1} KB/s < 門檻 {:.1} KB/s)，安全讓渡接手",
+                        s.id,
+                        rem as f64 / 1_048_576.0,
+                        spd as f64 / 1024.0,
+                        threshold as f64 / 1024.0,
+                    ),
+                );
+            }
+        } else {
+            s.slow_since_ms.store(0, Ordering::Release);
+        }
+    }
+
+    ejected_ids
 }
 
 /// IDM-style Dynamic Work-Stealing: finds the active worker with the largest remaining byte span
@@ -972,11 +1159,26 @@ fn spawn_segment_worker(
     deps: Arc<CoordinatorDeps>,
     token: CancellationToken,
 ) {
+    let seg_token = token.child_token();
+    *seg.seg_cancel.lock() = Some(seg_token.clone());
+    seg.started_at_ms.store(now_ms(), Ordering::Release);
+    seg.slow_since_ms.store(0, Ordering::Release);
+    seg.ejected.store(false, Ordering::Release);
     task.active_workers.fetch_add(1, Ordering::AcqRel);
     join_set.spawn(async move {
-        let res = run_segment_worker(task.clone(), seg.clone(), disk, deps, token).await;
+        let res = run_segment_worker(
+            task.clone(),
+            seg.clone(),
+            disk,
+            deps,
+            token,
+            seg_token,
+        )
+        .await;
+        *seg.seg_cancel.lock() = None;
         seg.assigned.store(false, Ordering::Release);
         seg.ema_speed_bps.store(0, Ordering::Relaxed);
+        seg.slow_since_ms.store(0, Ordering::Release);
         task.active_workers.fetch_sub(1, Ordering::AcqRel);
         task.wake_notify.notify_one();
         res
@@ -988,7 +1190,8 @@ async fn run_segment_worker(
     seg: Arc<LiveSegment>,
     disk: Arc<RandomAccessFile>,
     deps: Arc<CoordinatorDeps>,
-    token: CancellationToken,
+    task_token: CancellationToken,
+    seg_token: CancellationToken,
 ) -> Result<()> {
     let (url, domain, supports_range, etag, custom_headers) = {
         let m = task.meta.read();
@@ -1004,8 +1207,14 @@ async fn run_segment_worker(
     // Respect per-domain connection cap (HostPool)
     seg.set_state(SegmentState::Connecting, "等待網域連線配額");
     let _host_permit = tokio::select! {
-        _ = token.cancelled() => {
-            seg.set_state(SegmentState::Idle, "已暫停");
+        _ = seg_token.cancelled() => {
+            if !task_token.is_cancelled() && seg.ejected.load(Ordering::Acquire) {
+                seg.retries.store(0, Ordering::Release);
+                seg.ejected.store(false, Ordering::Release);
+                seg.set_state(SegmentState::Idle, "慢速尾段已讓渡給競速連線");
+            } else {
+                seg.set_state(SegmentState::Idle, "已暫停");
+            }
             return Ok(());
         }
         permit = deps.host_pool.acquire(&domain) => permit,
@@ -1022,8 +1231,14 @@ async fn run_segment_worker(
     };
 
     loop {
-        if token.is_cancelled() {
-            seg.set_state(SegmentState::Idle, "已暫停");
+        if seg_token.is_cancelled() {
+            if !task_token.is_cancelled() && seg.ejected.load(Ordering::Acquire) {
+                seg.retries.store(0, Ordering::Release);
+                seg.ejected.store(false, Ordering::Release);
+                seg.set_state(SegmentState::Idle, "慢速尾段已讓渡給競速連線");
+            } else {
+                seg.set_state(SegmentState::Idle, "已暫停");
+            }
             return Ok(());
         }
 
@@ -1051,8 +1266,14 @@ async fn run_segment_worker(
         }
 
         let send_res = tokio::select! {
-            _ = token.cancelled() => {
-                seg.set_state(SegmentState::Idle, "已暫停");
+            _ = seg_token.cancelled() => {
+                if !task_token.is_cancelled() && seg.ejected.load(Ordering::Acquire) {
+                    seg.retries.store(0, Ordering::Release);
+                    seg.ejected.store(false, Ordering::Release);
+                    seg.set_state(SegmentState::Idle, "慢速尾段已讓渡給競速連線");
+                } else {
+                    seg.set_state(SegmentState::Idle, "已暫停");
+                }
                 return Ok(());
             }
             r = req_builder.send() => r,
@@ -1064,7 +1285,7 @@ async fn run_segment_worker(
                 handle_worker_retry(
                     &task,
                     &seg,
-                    &token,
+                    &seg_token,
                     format!("網路連線中斷: {net_err}"),
                     false,
                 )
@@ -1088,7 +1309,7 @@ async fn run_segment_worker(
             handle_worker_retry(
                 &task,
                 &seg,
-                &token,
+                &seg_token,
                 format!("伺服器限流 HTTP {}", status.as_u16()),
                 true,
             )
@@ -1101,7 +1322,7 @@ async fn run_segment_worker(
                 handle_worker_retry(
                     &task,
                     &seg,
-                    &token,
+                    &seg_token,
                     format!("伺服器暫時錯誤 HTTP {}", status.as_u16()),
                     false,
                 )
@@ -1127,9 +1348,15 @@ async fn run_segment_worker(
 
         loop {
             let next_item = tokio::select! {
-                _ = token.cancelled() => {
-                    let _ = writer.flush().await;
-                    seg.set_state(SegmentState::Idle, "已暫停");
+                _ = seg_token.cancelled() => {
+                    writer.flush().await?;
+                    if !task_token.is_cancelled() && seg.ejected.load(Ordering::Acquire) {
+                        seg.retries.store(0, Ordering::Release);
+                        seg.ejected.store(false, Ordering::Release);
+                        seg.set_state(SegmentState::Idle, "慢速尾段已讓渡給競速連線");
+                    } else {
+                        seg.set_state(SegmentState::Idle, "已暫停");
+                    }
                     return Ok(());
                 }
                 item = stream.next() => item,
@@ -1192,7 +1419,7 @@ async fn run_segment_worker(
         writer.flush().await?;
 
         if let Some(err_msg) = stream_err {
-            handle_worker_retry(&task, &seg, &token, err_msg, false).await?;
+            handle_worker_retry(&task, &seg, &seg_token, err_msg, false).await?;
             continue;
         }
 
@@ -1207,7 +1434,7 @@ async fn run_segment_worker(
         handle_worker_retry(
             &task,
             &seg,
-            &token,
+            &seg_token,
             format!("連線提早結束 ({final_cur}/{final_end})，準備續傳"),
             false,
         )
@@ -1248,4 +1475,111 @@ async fn handle_worker_retry(
         _ = tokio::time::sleep(backoff) => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn make_dummy_task(seg1_speed: u64, seg1_rem: u64, seg2_speed: u64) -> Arc<ManagedTask> {
+        let model = DownloadTask {
+            id: "t1".to_string(),
+            url: "https://example.com/big.iso".to_string(),
+            final_url: "https://example.com/big.iso".to_string(),
+            domain: "example.com".to_string(),
+            filename: "big.iso".to_string(),
+            save_dir: "/tmp".to_string(),
+            category: Category::DiskImage,
+            total_bytes: 100 * 1024 * 1024,
+            downloaded_bytes: 0,
+            speed_bps: 0,
+            eta_seconds: None,
+            status: TaskStatus::Downloading,
+            supports_range: true,
+            sparse_allocated: true,
+            etag: None,
+            last_modified: None,
+            mime_type: None,
+            configured_max_connections: 8,
+            effective_max_connections: 8,
+            active_connections: 2,
+            force_max_connections: false,
+            speed_limit_bps: 0,
+            headers: HashMap::new(),
+            expected_sha256: None,
+            computed_sha256: None,
+            sha256_verified: None,
+            expected_hash: None,
+            computed_hash: None,
+            hash_verified: None,
+            hash_algorithm: None,
+            network_interrupted: false,
+            anti_ban_triggered: false,
+            anti_ban_note: None,
+            dynamic_splits_count: 0,
+            error_message: None,
+            created_at_ms: 1,
+            completed_at_ms: None,
+            segments: Vec::new(),
+            media_options: None,
+            auto_upload: None,
+            auto_upload_status: None,
+            auto_upload_note: None,
+        };
+        let task = ManagedTask::from_model(model);
+        let seg1_end = 50 * 1024 * 1024;
+        let seg1_cur = seg1_end - seg1_rem;
+        let s1 = LiveSegment::new(1, 0, seg1_cur, seg1_end, SegmentState::Downloading, "dl");
+        s1.assigned.store(true, Ordering::Release);
+        s1.ema_speed_bps.store(seg1_speed, Ordering::Release);
+        s1.started_at_ms.store(1000, Ordering::Release);
+        *s1.seg_cancel.lock() = Some(CancellationToken::new());
+
+        let s2 = LiveSegment::new(
+            2,
+            50 * 1024 * 1024,
+            70 * 1024 * 1024,
+            100 * 1024 * 1024,
+            SegmentState::Downloading,
+            "dl",
+        );
+        s2.assigned.store(true, Ordering::Release);
+        s2.ema_speed_bps.store(seg2_speed, Ordering::Release);
+        s2.started_at_ms.store(1000, Ordering::Release);
+        *s2.seg_cancel.lock() = Some(CancellationToken::new());
+
+        *task.segments.lock() = vec![s1, s2];
+        task
+    }
+
+    #[test]
+    fn test_slow_tail_ejection_triggers_after_3s_and_preserves_offset() {
+        // seg1: 40 KB/s with 4 MB left; seg2: 4 MB/s -> avg ~ 2.02 MB/s -> 15% threshold ~ 303 KB/s
+        let task = make_dummy_task(40 * 1024, 4 * 1024 * 1024, 4 * 1024 * 1024);
+
+        // At t=5000 (warmup passed, first slow observation) -> marks slow_since_ms, does not eject yet
+        assert!(evaluate_slow_tail_ejection(&task, 5000).is_empty());
+        // At t=7900 (< 3s) -> still not ejected
+        assert!(evaluate_slow_tail_ejection(&task, 7900).is_empty());
+        // At t=8100 (>= 3s sustained) -> ejects seg 1 cleanly!
+        let ejected = evaluate_slow_tail_ejection(&task, 8100);
+        assert_eq!(ejected, vec![1]);
+
+        let segs = task.segments.lock();
+        assert!(segs[0].ejected.load(Ordering::Acquire));
+        assert_eq!(
+            segs[0].current.load(Ordering::Acquire),
+            50 * 1024 * 1024 - 4 * 1024 * 1024
+        );
+        assert!(!segs[1].ejected.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_slow_tail_skips_when_remaining_above_16mb() {
+        // seg1 has 20 MB left (> 16 MB), so should NOT be ejected by slow-tail rule
+        let task = make_dummy_task(20 * 1024, 20 * 1024 * 1024, 4 * 1024 * 1024);
+        assert!(evaluate_slow_tail_ejection(&task, 5000).is_empty());
+        assert!(evaluate_slow_tail_ejection(&task, 9000).is_empty());
+    }
 }

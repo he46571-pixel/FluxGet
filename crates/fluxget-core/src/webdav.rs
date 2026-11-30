@@ -11,8 +11,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio_util::io::ReaderStream;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 const PROFILES_FILE: &str = "webdav_profiles.json";
@@ -62,6 +63,8 @@ pub struct WebDavEntry {
     pub is_dir: bool,
     pub size: u64,
     pub modified: Option<String>,
+    #[serde(default)]
+    pub modified_epoch_ms: Option<u64>,
     pub content_type: Option<String>,
 }
 
@@ -297,6 +300,110 @@ pub async fn list_directory(profile: &WebDavProfile, rel_path: &str) -> Result<V
 
     let xml = resp.text().await.context("無法讀取 WebDAV 回應內容")?;
     parse_multistatus_xml(&xml, profile, rel_path)
+}
+
+/// Bounded concurrent recursive WebDAV PROPFIND search (#01, #04).
+/// Traverses breadth-first with `Semaphore(4)`, depth cap `max_depth.clamp(1, 10)`,
+/// entry limit `max_entries`, visited-path loop protection, and cancellation support.
+pub async fn list_directory_recursive(
+    profile: &WebDavProfile,
+    rel_path: &str,
+    max_depth: usize,
+    max_entries: usize,
+    cancel: CancellationToken,
+) -> Result<(Vec<WebDavEntry>, bool)> {
+    let depth_cap = max_depth.clamp(1, 10);
+    let entry_cap = max_entries.max(1);
+    let semaphore = Arc::new(Semaphore::new(4));
+    let client = build_client(profile.allow_insecure_tls, 60)?;
+
+    let mut all_entries = Vec::new();
+    let mut visited = HashSet::new();
+    let start = normalize_rel_path(rel_path);
+    visited.insert(start.clone());
+    let mut frontier = vec![start];
+    let mut current_depth = 0usize;
+    let mut truncated = false;
+
+    while !frontier.is_empty() && current_depth <= depth_cap {
+        if cancel.is_cancelled() {
+            anyhow::bail!("WebDAV 遞迴搜尋已取消");
+        }
+        let mut futs = Vec::with_capacity(frontier.len());
+        for dir_path in frontier.drain(..) {
+            let sem = semaphore.clone();
+            let cli = client.clone();
+            let prof = profile.clone();
+            let tok = cancel.clone();
+            futs.push(async move {
+                let _permit = tokio::select! {
+                    _ = tok.cancelled() => return Err(anyhow::anyhow!("WebDAV 遞迴搜尋已取消")),
+                    p = sem.acquire_owned() => p.map_err(|_| anyhow::anyhow!("Semaphore closed"))?,
+                };
+                if tok.is_cancelled() {
+                    anyhow::bail!("WebDAV 遞迴搜尋已取消");
+                }
+                let url = join_dir_url(&prof.base_url, &dir_path)?;
+                let method = reqwest::Method::from_bytes(b"PROPFIND")?;
+                let mut req = cli
+                    .request(method, &url)
+                    .header("Depth", "1")
+                    .header("Content-Type", "application/xml; charset=utf-8")
+                    .body(PROPFIND_LIST_BODY);
+                if let Some(auth) = basic_auth_header(&prof.username, &prof.password) {
+                    req = req.header("Authorization", auth);
+                }
+                let resp = tokio::select! {
+                    _ = tok.cancelled() => return Err(anyhow::anyhow!("WebDAV 遞迴搜尋已取消")),
+                    r = req.send() => r.with_context(|| format!("無法讀取 WebDAV 目錄 ({url})"))?,
+                };
+                let status = resp.status();
+                if !matches!(status.as_u16(), 200 | 207) {
+                    return Err(map_webdav_status_error(status, "讀取 WebDAV 目錄"));
+                }
+                let xml = resp.text().await.context("無法讀取 WebDAV 回應內容")?;
+                parse_multistatus_xml(&xml, &prof, &dir_path)
+            });
+        }
+
+        let results = futures_util::future::join_all(futs).await;
+        if cancel.is_cancelled() {
+            anyhow::bail!("WebDAV 遞迴搜尋已取消");
+        }
+
+        let mut next_frontier = Vec::new();
+        for res in results {
+            let Ok(dir_entries) = res else {
+                // Propagate fatal error on root depth; tolerate unreadable subdirs
+                if current_depth == 0 {
+                    return Err(res.unwrap_err());
+                }
+                continue;
+            };
+            for entry in dir_entries {
+                if all_entries.len() >= entry_cap {
+                    truncated = true;
+                    break;
+                }
+                let is_dir = entry.is_dir;
+                let path_key = normalize_rel_path(&entry.path);
+                if is_dir && current_depth < depth_cap && visited.insert(path_key) {
+                    next_frontier.push(entry.path.clone());
+                }
+                all_entries.push(entry);
+            }
+            if truncated {
+                break;
+            }
+        }
+        if truncated {
+            break;
+        }
+        frontier = next_frontier;
+        current_depth += 1;
+    }
+
+    Ok((all_entries, truncated))
 }
 
 struct UploadResetGuard(Option<Arc<RwLock<WebDavUploadProgress>>>);
@@ -766,6 +873,7 @@ pub fn parse_multistatus_xml(
 
         let size = if is_dir { 0 } else { parsed_size };
         let modified = extract_first_non_empty(resp_xml, "getlastmodified");
+        let modified_epoch_ms = modified.as_deref().and_then(parse_webdav_date_ms);
 
         if !seen_paths.insert(entry_rel.clone()) {
             continue;
@@ -779,6 +887,7 @@ pub fn parse_multistatus_xml(
             is_dir,
             size,
             modified,
+            modified_epoch_ms,
             content_type,
         });
     }
@@ -1048,6 +1157,175 @@ fn decode_xml_text(raw: &str) -> String {
     out.trim().to_string()
 }
 
+/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = month as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+fn month_from_abbr(s: &str) -> Option<u32> {
+    match s.to_ascii_lowercase().as_str() {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_hms(s: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = s.split(':');
+    let h: u32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let sec_part = parts.next()?;
+    let sec_str = sec_part.split('.').next().unwrap_or(sec_part);
+    let sec: u32 = sec_str.parse().ok()?;
+    if parts.next().is_some() || h > 23 || m > 59 || sec > 60 {
+        return None;
+    }
+    Some((h, m, sec))
+}
+
+fn to_epoch_ms(year: i64, month: u32, day: u32, h: u32, m: u32, s: u32, frac_ms: i64, tz_offset_secs: i64) -> Option<u64> {
+    let days = days_from_civil(year, month, day)?;
+    let secs = days * 86_400 + (h as i64) * 3600 + (m as i64) * 60 + (s as i64) - tz_offset_secs;
+    let ms = secs.checked_mul(1000)?.checked_add(frac_ms)?;
+    if ms < 0 {
+        None
+    } else {
+        Some(ms as u64)
+    }
+}
+
+/// Parses WebDAV & Google Drive timestamps (RFC 1123, RFC 850, asctime, ISO 8601 / RFC 3339) into UTC epoch ms.
+pub fn parse_webdav_date_ms(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    // 1. ISO 8601 / RFC 3339: YYYY-MM-DD[T| ]HH:MM:SS[.fff][Z|+HH:MM|-HH:MM|+HHMM]
+    if s.len() >= 19 && s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') {
+        let year: i64 = s[0..4].parse().ok()?;
+        let month: u32 = s[5..7].parse().ok()?;
+        let day: u32 = s[8..10].parse().ok()?;
+        let sep = s.as_bytes().get(10).copied()?;
+        if sep == b'T' || sep == b't' || sep == b' ' {
+            let rest = &s[11..];
+            // Split time vs timezone suffix
+            let (time_part, tz_offset_secs) = if let Some(no_z) = rest.strip_suffix(['Z', 'z']) {
+                (no_z, 0i64)
+            } else if let Some(pos) = rest.rfind(['+', '-']) {
+                let (tp, tz) = rest.split_at(pos);
+                let sign = if tz.starts_with('-') { -1i64 } else { 1i64 };
+                let tz_digits = tz[1..].replace(':', "");
+                if tz_digits.len() == 4 {
+                    let tzh: i64 = tz_digits[0..2].parse().ok()?;
+                    let tzm: i64 = tz_digits[2..4].parse().ok()?;
+                    (tp, sign * (tzh * 3600 + tzm * 60))
+                } else if tz_digits.len() == 2 {
+                    let tzh: i64 = tz_digits[0..2].parse().ok()?;
+                    (tp, sign * tzh * 3600)
+                } else {
+                    return None;
+                }
+            } else {
+                (rest, 0i64)
+            };
+
+            let (hms_str, frac_ms) = if let Some((hms, frac)) = time_part.split_once('.') {
+                let digits: String = frac.chars().take(3).collect();
+                let mut ms_val: i64 = digits.parse().unwrap_or(0);
+                for _ in digits.len()..3 {
+                    ms_val *= 10;
+                }
+                (hms, ms_val)
+            } else {
+                (time_part, 0)
+            };
+
+            let (h, m, sec) = parse_hms(hms_str)?;
+            return to_epoch_ms(year, month, day, h, m, sec, frac_ms, tz_offset_secs);
+        }
+    }
+
+    // 2. RFC 1123 / RFC 850: "Wed, 21 Oct 2015 07:28:00 GMT" or "Wednesday, 21-Oct-15 07:28:00 GMT"
+    if let Some((_, after_comma)) = s.split_once(',') {
+        let parts: Vec<&str> = after_comma.split_whitespace().collect();
+        if parts.len() >= 4 {
+            // RFC 850: "21-Oct-15 07:28:00 GMT"
+            if parts[0].contains('-') && parts.len() >= 3 {
+                let dmy: Vec<&str> = parts[0].split('-').collect();
+                if dmy.len() == 3 {
+                    let day: u32 = dmy[0].parse().ok()?;
+                    let month = month_from_abbr(dmy[1])?;
+                    let yr_raw: i64 = dmy[2].parse().ok()?;
+                    let year = if yr_raw < 100 {
+                        if yr_raw >= 70 { 1900 + yr_raw } else { 2000 + yr_raw }
+                    } else {
+                        yr_raw
+                    };
+                    let (h, m, sec) = parse_hms(parts[1])?;
+                    let tz_offset = parse_rfc_tz(parts[2]).unwrap_or(0);
+                    return to_epoch_ms(year, month, day, h, m, sec, 0, tz_offset);
+                }
+            }
+            // RFC 1123: "21 Oct 2015 07:28:00 GMT"
+            if parts.len() >= 5 {
+                let day: u32 = parts[0].parse().ok()?;
+                let month = month_from_abbr(parts[1])?;
+                let year: i64 = parts[2].parse().ok()?;
+                let (h, m, sec) = parse_hms(parts[3])?;
+                let tz_offset = parse_rfc_tz(parts[4]).unwrap_or(0);
+                return to_epoch_ms(year, month, day, h, m, sec, 0, tz_offset);
+            }
+        }
+    }
+
+    // 3. ANSI C asctime(): "Wed Oct 21 07:28:00 2015"
+    let asctime_parts: Vec<&str> = s.split_whitespace().collect();
+    if asctime_parts.len() == 5 {
+        if let Some(month) = month_from_abbr(asctime_parts[1]) {
+            let day: u32 = asctime_parts[2].parse().ok()?;
+            let (h, m, sec) = parse_hms(asctime_parts[3])?;
+            let year: i64 = asctime_parts[4].parse().ok()?;
+            return to_epoch_ms(year, month, day, h, m, sec, 0, 0);
+        }
+    }
+
+    None
+}
+
+fn parse_rfc_tz(tz: &str) -> Option<i64> {
+    let t = tz.trim().to_ascii_uppercase();
+    if matches!(t.as_str(), "GMT" | "UTC" | "UT" | "Z") {
+        return Some(0);
+    }
+    if (t.starts_with('+') || t.starts_with('-')) && t.len() == 5 {
+        let sign = if t.starts_with('-') { -1i64 } else { 1i64 };
+        let h: i64 = t[1..3].parse().ok()?;
+        let m: i64 = t[3..5].parse().ok()?;
+        return Some(sign * (h * 3600 + m * 60));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,6 +1388,23 @@ mod tests {
             entries[1].full_url,
             "https://nas.example.com:5006/dav/video%20archive.mp4"
         );
+        assert!(entries[1].modified_epoch_ms.is_some());
+    }
+
+    #[test]
+    fn test_parse_webdav_date_formats() {
+        let ms_rfc1123 = parse_webdav_date_ms("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+        let ms_rfc850 = parse_webdav_date_ms("Wednesday, 21-Oct-15 07:28:00 GMT").unwrap();
+        let ms_asctime = parse_webdav_date_ms("Wed Oct 21 07:28:00 2015").unwrap();
+        let ms_iso = parse_webdav_date_ms("2015-10-21T07:28:00Z").unwrap();
+        assert_eq!(ms_rfc1123, 1445412480000);
+        assert_eq!(ms_rfc850, ms_rfc1123);
+        assert_eq!(ms_asctime, ms_rfc1123);
+        assert_eq!(ms_iso, ms_rfc1123);
+
+        let ms_iso_tz = parse_webdav_date_ms("2015-10-21T15:28:00.500+08:00").unwrap();
+        assert_eq!(ms_iso_tz, ms_rfc1123 + 500);
+        assert!(parse_webdav_date_ms("not a date").is_none());
     }
 
     #[tokio::test]

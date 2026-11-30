@@ -320,6 +320,37 @@ pub use imp::{
     detect_platform_info, detect_system_proxy, get_available_disk_space, set_prevent_sleep,
 };
 
+/// RAII Wake Lock guard (#06): holds Windows `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`
+/// while active tasks > 0 and releases automatically on drop; safe no-op on non-Windows.
+#[derive(Debug, Default)]
+pub struct WakeLockGuard {
+    active: bool,
+}
+
+impl WakeLockGuard {
+    pub fn acquire() -> Self {
+        set_prevent_sleep(true);
+        Self { active: true }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn release(&mut self) {
+        if self.active {
+            set_prevent_sleep(false);
+            self.active = false;
+        }
+    }
+}
+
+impl Drop for WakeLockGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 /// Opens a file or folder with the OS default application using native detached launching,
 /// avoiding command-line URL escaping bugs on CJK, spaces, or special characters.
 pub fn open_path_native(path: &std::path::Path) -> anyhow::Result<()> {
@@ -654,4 +685,18 @@ pub fn read_file_as_base64(path: &Path) -> anyhow::Result<String> {
     let bytes = std::fs::read(path)
         .map_err(|e| anyhow::anyhow!("無法讀取本機檔案 ({})：{e}", path.display()))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wake_lock_guard_lifecycle() {
+        let mut guard = WakeLockGuard::acquire();
+        assert!(guard.is_active());
+        guard.release();
+        assert!(!guard.is_active());
+        drop(guard);
+    }
 }

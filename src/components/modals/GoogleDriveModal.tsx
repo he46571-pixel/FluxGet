@@ -1,26 +1,27 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
   Cloud,
   Download,
-  Folder,
   File as FileIcon,
+  FileText,
+  Folder,
   HardDrive,
   Loader2,
   LogIn,
   LogOut,
   Play,
-  RefreshCw,
-  Search,
   ShieldCheck,
   Square,
   Users,
   X,
 } from 'lucide-react';
+import { useRemoteBrowser } from '../../hooks/useRemoteBrowser';
 import { fluxClient, isTauriRuntime } from '../../ipc/client';
-import type { GdriveFileItem, GdriveStatus, RcloneDriveStatus } from '../../ipc/types';
+import type { GdriveStatus, RcloneDriveStatus, RemoteBrowseItem } from '../../ipc/types';
 import { useDownloadStore } from '../../stores/useDownloadStore';
 import { formatBytes } from '../../utils/format';
+import { RemoteSortSearchBar } from '../common/RemoteSortSearchBar';
 import { LocalUploadPanel } from './LocalUploadPanel';
 
 interface BreadcrumbNode {
@@ -31,6 +32,20 @@ interface BreadcrumbNode {
 interface GoogleDriveModalProps {
   open: boolean;
   onClose: () => void;
+}
+
+function formatEpochShort(ms?: number | null, fallback?: string | null): string {
+  if (ms && ms > 0) {
+    return new Date(ms).toLocaleDateString();
+  }
+  if (fallback) {
+    const parsed = Date.parse(fallback);
+    if (!Number.isNaN(parsed)) {
+      return new Date(parsed).toLocaleDateString();
+    }
+    return fallback;
+  }
+  return '';
 }
 
 export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClose }) => {
@@ -49,36 +64,29 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbNode[]>([
     { id: 'root', name: '我的雲端硬碟' },
   ]);
-  const [files, setFiles] = useState<GdriveFileItem[]>([]);
-  const [loadingFiles, setLoadingFiles] = useState(false);
-  const [searchText, setSearchText] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [exportFormatsById, setExportFormatsById] = useState<Record<string, string>>({});
   const [downloading, setDownloading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [rcloneUploadDir, setRcloneUploadDir] = useState('/FluxGet');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const currentFolder = breadcrumbs[breadcrumbs.length - 1];
+  const browser = useRemoteBrowser({
+    targetKind: 'gdrive',
+    initialPath: 'root',
+    pageSize: 100,
+    autoLoad: false,
+  });
 
-  const loadFiles = useCallback(async (folderId: string, query?: string) => {
-    setLoadingFiles(true);
-    setError(null);
-    try {
-      const list = await fluxClient.gdriveListFiles(folderId, query);
-      setFiles(list);
-      setSelectedIds([]);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoadingFiles(false);
-    }
-  }, []);
+  const currentFolder = breadcrumbs[breadcrumbs.length - 1];
+  const { loadInitial: loadBrowserInitial } = browser;
 
   useEffect(() => {
     if (!open) return;
     setError(null);
     setNotice(null);
+    setSelectedIds([]);
     void fluxClient
       .rcloneStatus()
       .then(setRcloneStatus)
@@ -92,13 +100,26 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
         }
         if (st.clientId) setClientId((prev) => prev || st.clientId);
         if (st.signedIn) {
-          void loadFiles('root');
+          void loadBrowserInitial(false, { folderIdOrPath: 'root' });
         }
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [open, loadFiles]);
+  }, [open, loadBrowserInitial]);
+
+  const selectableFiles = useMemo(
+    () => browser.items.filter((f) => !f.isFolder),
+    [browser.items],
+  );
 
   if (!open) return null;
+
+  const navigateFolder = (id: string, name?: string) => {
+    setSelectedIds([]);
+    if (name) {
+      setBreadcrumbs((prev) => [...prev, { id, name }]);
+    }
+    void browser.navigateTo(id);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,7 +130,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
       setStatus(st);
       if (st.signedIn) {
         setBreadcrumbs([{ id: 'root', name: '我的雲端硬碟' }]);
-        await loadFiles('root');
+        await browser.loadInitial(true, { folderIdOrPath: 'root' });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -121,7 +142,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
   const handleLogout = async () => {
     const st = await fluxClient.gdriveLogout();
     setStatus(st);
-    setFiles([]);
+    browser.setItems([]);
     setSelectedIds([]);
   };
 
@@ -131,7 +152,6 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
     );
   };
 
-  const selectableFiles = files.filter((f) => !f.isFolder);
   const allSelected =
     selectableFiles.length > 0 && selectableFiles.every((f) => selectedIds.includes(f.id));
 
@@ -140,15 +160,48 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
     else setSelectedIds(selectableFiles.map((f) => f.id));
   };
 
+  const getItemExportFormat = (item: RemoteBrowseItem): string | undefined => {
+    if (!item.isGoogleDoc) return undefined;
+    return exportFormatsById[item.id] ?? item.exportFormats?.[0]?.format ?? 'pdf';
+  };
+
+  const handleDownloadSingle = async (item: RemoteBrowseItem) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const exportFmt = getItemExportFormat(item);
+      await fluxClient.gdriveDownloadFile(
+        item.id,
+        item.isGoogleDoc ? 1 : 16,
+        undefined,
+        exportFmt,
+      );
+      const label = exportFmt ? `${item.name}.${exportFmt}` : item.name;
+      const msg = `已加入多線程下載佇列：${label}`;
+      setNotice(msg);
+      showToast(msg, 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleDownloadSelected = async () => {
     if (selectedIds.length === 0) return;
     setDownloading(true);
     setError(null);
     setNotice(null);
     try {
+      const byId = new Map(browser.items.map((it) => [it.id, it]));
       let count = 0;
       for (const fid of selectedIds) {
-        await fluxClient.gdriveDownloadFile(fid, 16);
+        const item = byId.get(fid);
+        const exportFmt = item ? getItemExportFormat(item) : undefined;
+        await fluxClient.gdriveDownloadFile(
+          fid,
+          item?.isGoogleDoc ? 1 : 16,
+          undefined,
+          exportFmt,
+        );
         count++;
       }
       setNotice(`已成功將 ${count} 個 Google Drive 檔案加入多線程高速下載佇列！`);
@@ -160,11 +213,13 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
     }
   };
 
+  const activeError = error || browser.error;
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal-card"
-        style={{ width: 'min(780px, 96vw)' }}
+        style={{ width: 'min(840px, 96vw)' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
@@ -184,7 +239,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
             </div>
           )}
 
-          {error && <div className="alert-banner danger">{error}</div>}
+          {activeError && <div className="alert-banner danger">{activeError}</div>}
           {notice && <div className="alert-banner info">{notice}</div>}
 
           <div
@@ -466,7 +521,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
                     </div>
                     <div style={{ color: 'var(--text-secondary)' }}>
                       • 告別網頁版「超過 100MB 無法掃描病毒」確認頁與資料夾打包卡死。<br />
-                      • 直接走官方 <code>alt=media</code> + <code>Range</code> 通道跑滿 16～64 線程並自動比對 SHA-256 校驗碼。<br />
+                      • 直接走官方 <code>alt=media</code> + <code>Range</code> 通道跑滿 16～64 線程並自動比對 SHA-256 / MD5 校驗碼。<br />
                       • 採用本機 Loopback <strong>OAuth 2.0 PKCE</strong> 安全授權，您的帳號憑證僅存放於本機 <code>%LOCALAPPDATA%\FluxGet</code>。
                     </div>
                   </div>
@@ -536,34 +591,32 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
                 </button>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className={`btn ${breadcrumbs[0]?.id === 'root' ? 'btn-primary' : ''}`}
-                  style={{ height: '28px', fontSize: '12px' }}
-                  onClick={() => {
-                    setBreadcrumbs([{ id: 'root', name: '我的雲端硬碟' }]);
-                    setSearchText('');
-                    void loadFiles('root');
-                  }}
-                >
-                  📂 我的雲端硬碟
-                </button>
-                <button
-                  type="button"
-                  className={`btn ${breadcrumbs[0]?.id === 'sharedWithMe' ? 'btn-primary' : ''}`}
-                  style={{ height: '28px', fontSize: '12px' }}
-                  onClick={() => {
-                    setBreadcrumbs([{ id: 'sharedWithMe', name: '與我共用的項目' }]);
-                    setSearchText('');
-                    void loadFiles('sharedWithMe');
-                  }}
-                >
-                  👥 與我共用的項目
-                </button>
-              </div>
-
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`btn ${breadcrumbs[0]?.id === 'root' ? 'btn-primary' : ''}`}
+                    style={{ height: '28px', fontSize: '12px' }}
+                    onClick={() => {
+                      setBreadcrumbs([{ id: 'root', name: '我的雲端硬碟' }]);
+                      navigateFolder('root');
+                    }}
+                  >
+                    📂 我的雲端硬碟
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${breadcrumbs[0]?.id === 'sharedWithMe' ? 'btn-primary' : ''}`}
+                    style={{ height: '28px', fontSize: '12px' }}
+                    onClick={() => {
+                      setBreadcrumbs([{ id: 'sharedWithMe', name: '與我共用的項目' }]);
+                      navigateFolder('sharedWithMe');
+                    }}
+                  >
+                    👥 與我共用的項目
+                  </button>
+                </div>
+
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', fontSize: '12.5px' }}>
                   {breadcrumbs.map((b, idx) => (
                     <React.Fragment key={b.id}>
@@ -575,7 +628,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
                         onClick={() => {
                           const next = breadcrumbs.slice(0, idx + 1);
                           setBreadcrumbs(next);
-                          void loadFiles(b.id);
+                          navigateFolder(b.id);
                         }}
                       >
                         {b.name}
@@ -583,34 +636,22 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
                     </React.Fragment>
                   ))}
                 </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <div className="search-box" style={{ width: '210px', height: '30px' }}>
-                    <Search size={13} style={{ color: 'var(--text-muted)' }} />
-                    <input
-                      type="text"
-                      placeholder="搜尋雲端檔案..."
-                      value={searchText}
-                      onChange={(e) => setSearchText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void loadFiles(currentFolder.id, searchText);
-                        }
-                      }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-icon"
-                    style={{ height: '30px', width: '30px' }}
-                    onClick={() => void loadFiles(currentFolder.id, searchText)}
-                    title="重新整理"
-                  >
-                    <RefreshCw size={13} />
-                  </button>
-                </div>
               </div>
+
+              <RemoteSortSearchBar
+                allowScopes
+                showSizeDateFilters
+                query={browser.query}
+                onChange={browser.setQueryPatch}
+                onRefresh={() => void browser.loadInitial(true)}
+                onReset={() => browser.resetFilters(true)}
+                loading={browser.loading}
+                fromCache={browser.fromCache}
+                cachedAtMs={browser.cachedAtMs}
+                truncated={browser.truncated}
+                totalMatched={browser.totalMatched}
+                itemCount={browser.items.length}
+              />
 
               <div
                 style={{
@@ -621,102 +662,162 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
                   background: 'var(--bg-sidebar)',
                 }}
               >
-                {loadingFiles ? (
+                {browser.loading ? (
                   <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
                     <Loader2 size={18} /> 正在讀取 Google Drive 檔案清單...
                   </div>
-                ) : files.length === 0 ? (
+                ) : browser.items.length === 0 ? (
                   <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                    此資料夾內目前沒有檔案。
+                    沒有符合條件的檔案或資料夾。
                   </div>
                 ) : (
-                  files.map((item) => (
-                    <div
-                      key={item.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '10px',
-                        padding: '8px 12px',
-                        borderBottom: '1px solid var(--border-subtle)',
-                        cursor: item.isFolder ? 'pointer' : 'default',
-                      }}
-                      onDoubleClick={() => {
-                        if (item.isFolder) {
-                          setBreadcrumbs([...breadcrumbs, { id: item.id, name: item.name }]);
-                          setSearchText('');
-                          void loadFiles(item.id);
-                        }
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
-                        {item.isFolder ? (
-                          <Folder size={16} style={{ color: 'var(--status-warning)', flexShrink: 0 }} />
-                        ) : (
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.includes(item.id)}
-                            onChange={() => toggleSelect(item.id)}
-                            className="task-checkbox"
-                          />
-                        )}
-                        {!item.isFolder && (
-                          <FileIcon size={15} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
-                        )}
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            fontSize: '13px',
-                            fontWeight: item.isFolder ? 600 : 400,
-                          }}
-                          title={item.name}
-                        >
-                          {item.name}
-                        </span>
-                        {item.sha256Checksum && (
-                          <span className="badge badge-success" title="具備官方 SHA-256 校驗碼">
-                            <ShieldCheck size={10} /> SHA-256
-                          </span>
-                        )}
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-                        {!item.isFolder && (
-                          <span className="num-tabular" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                            {formatBytes(item.size)}
-                          </span>
-                        )}
-                        {item.isFolder ? (
-                          <button
-                            type="button"
-                            className="btn"
-                            style={{ height: '26px', fontSize: '11.5px' }}
-                            onClick={() => {
-                              setBreadcrumbs([...breadcrumbs, { id: item.id, name: item.name }]);
-                              setSearchText('');
-                              void loadFiles(item.id);
+                  browser.items.map((item) => {
+                    const exportOptions = item.exportFormats ?? [];
+                    const selectedExport = getItemExportFormat(item);
+                    const dateStr = formatEpochShort(item.modifiedEpochMs, item.modifiedTime);
+                    return (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          padding: '8px 12px',
+                          borderBottom: '1px solid var(--border-subtle)',
+                          cursor: item.isFolder ? 'pointer' : 'default',
+                        }}
+                        onDoubleClick={() => {
+                          if (item.isFolder) {
+                            navigateFolder(item.id, item.name);
+                          }
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+                          {item.isFolder ? (
+                            <Folder size={16} style={{ color: 'var(--status-warning)', flexShrink: 0 }} />
+                          ) : (
+                            <input
+                              type="checkbox"
+                              checked={selectedIds.includes(item.id)}
+                              onChange={() => toggleSelect(item.id)}
+                              className="task-checkbox"
+                            />
+                          )}
+                          {!item.isFolder && (
+                            item.isGoogleDoc ? (
+                              <FileText size={15} style={{ color: 'var(--status-warning)', flexShrink: 0 }} />
+                            ) : (
+                              <FileIcon size={15} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
+                            )
+                          )}
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              fontSize: '13px',
+                              fontWeight: item.isFolder ? 600 : 400,
                             }}
+                            title={item.path || item.name}
                           >
-                            進入資料夾
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            style={{ height: '26px', fontSize: '11.5px' }}
-                            onClick={() => void fluxClient.gdriveDownloadFile(item.id, 16)}
-                          >
-                            <Download size={12} /> 下載
-                          </button>
-                        )}
+                            {item.name}
+                          </span>
+                          {item.isGoogleDoc && (
+                            <span className="badge badge-warning">Google 文件</span>
+                          )}
+                          {item.sha256Checksum && (
+                            <span className="badge badge-success" title="具備官方 SHA-256 校驗碼">
+                              <ShieldCheck size={10} /> SHA-256
+                            </span>
+                          )}
+                          {!item.sha256Checksum && item.md5Checksum && (
+                            <span className="badge badge-accent" title="具備官方 MD5 校驗碼">
+                              <ShieldCheck size={10} /> MD5
+                            </span>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                          {item.isGoogleDoc && exportOptions.length > 0 && (
+                            <select
+                              aria-label={`選擇 ${item.name} 匯出格式`}
+                              className="select-control"
+                              style={{ width: 'auto', minHeight: '26px', height: '26px', padding: '0 6px', fontSize: '11.5px' }}
+                              value={selectedExport}
+                              onChange={(e) =>
+                                setExportFormatsById((prev) => ({
+                                  ...prev,
+                                  [item.id]: e.target.value,
+                                }))
+                              }
+                            >
+                              {exportOptions.map((opt) => (
+                                <option key={opt.format} value={opt.format}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          {!item.isFolder && !item.isGoogleDoc && (
+                            <span className="num-tabular" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                              {formatBytes(item.size)}
+                            </span>
+                          )}
+                          {dateStr && (
+                            <span className="num-tabular" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                              {dateStr}
+                            </span>
+                          )}
+                          {item.isFolder ? (
+                            <button
+                              type="button"
+                              className="btn"
+                              style={{ height: '26px', fontSize: '11.5px' }}
+                              onClick={() => navigateFolder(item.id, item.name)}
+                            >
+                              進入資料夾
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ height: '26px', fontSize: '11.5px' }}
+                              onClick={() => void handleDownloadSingle(item)}
+                            >
+                              <Download size={12} /> {item.isGoogleDoc ? '匯出下載' : '下載'}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
+
+              {browser.hasMore && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: '28px', fontSize: '12px' }}
+                    disabled={browser.loadingMore}
+                    onClick={() => void browser.loadMore()}
+                  >
+                    {browser.loadingMore ? <Loader2 size={13} /> : null}
+                    載入更多 (Load More)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: '28px', fontSize: '12px' }}
+                    disabled={browser.loadingAll}
+                    onClick={() => void browser.loadAll()}
+                  >
+                    {browser.loadingAll ? '載入全部中...' : '載入全部 (Load All)'}
+                  </button>
+                </div>
+              )}
 
               <LocalUploadPanel
                 open={open && Boolean(status?.signedIn)}
@@ -741,7 +842,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
                       setNotice(summary);
                       showToast(summary, 'success');
                     }
-                    await loadFiles(currentFolder.id, searchText.trim() || undefined);
+                    await browser.loadInitial(true);
                   } catch (err) {
                     setError(err instanceof Error ? err.message : String(err));
                   } finally {

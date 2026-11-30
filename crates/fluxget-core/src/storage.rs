@@ -1,14 +1,22 @@
 use crate::models::{
     AutoUploadTarget, Category, DownloadTask, DuplicateAction, EngineSettings, MediaTaskOptions,
-    SegmentSnapshot, SegmentState, TaskStatus, UploadRecord, DEFAULT_CONNECTIONS,
+    SegmentSnapshot, SegmentState, SiteProfile, TaskStatus, UpdateChannel, UploadRecord,
+    DEFAULT_CONNECTIONS,
 };
-use crate::platform::default_download_dir;
+use crate::platform::{default_download_dir, dpapi_protect_string, dpapi_unprotect_string};
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct RemoteCacheEntry {
+    pub payload_json: String,
+    pub next_page_token: Option<String>,
+    pub updated_at_ms: u64,
+}
 
 pub struct Storage {
     conn: Mutex<Connection>,
@@ -99,6 +107,32 @@ impl Storage {
                 completed_at_ms INTEGER,
                 task_id TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS remote_index_cache (
+                cache_key TEXT PRIMARY KEY,
+                target_kind TEXT NOT NULL,
+                profile_id TEXT NOT NULL DEFAULT '',
+                folder_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                next_page_token TEXT,
+                updated_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_remote_index_cache_target
+                ON remote_index_cache(target_kind, profile_id);
+
+            CREATE TABLE IF NOT EXISTS site_profiles (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                domain_pattern TEXT NOT NULL,
+                headers_json TEXT NOT NULL DEFAULT '{}',
+                cookie TEXT NOT NULL DEFAULT '',
+                user_agent TEXT NOT NULL DEFAULT '',
+                referer TEXT NOT NULL DEFAULT '',
+                max_connections INTEGER,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at_ms INTEGER NOT NULL
+            );
             ",
         )?;
 
@@ -106,6 +140,14 @@ impl Storage {
         let _ = conn.execute("ALTER TABLE tasks ADD COLUMN auto_upload_json TEXT", []);
         let _ = conn.execute("ALTER TABLE tasks ADD COLUMN auto_upload_status TEXT", []);
         let _ = conn.execute("ALTER TABLE tasks ADD COLUMN auto_upload_note TEXT", []);
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN expected_hash TEXT", []);
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN computed_hash TEXT", []);
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN hash_verified INTEGER", []);
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN hash_algorithm TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE tasks ADD COLUMN network_interrupted INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
 
         // Crash recovery: transition interrupted active tasks to Paused while preserving exact byte offsets
         conn.execute(
@@ -177,6 +219,10 @@ impl Storage {
             language: "zh-TW".to_string(),
             auto_upload_target: None,
             always_minimize_to_tray: false,
+            wake_lock_enabled: true,
+            slow_tail_ejection_enabled: true,
+            auto_resume_on_network_recovery: true,
+            update_channel: UpdateChannel::Stable,
         };
         let serialized = serde_json::to_string(&defaults)?;
         conn.execute(
@@ -202,6 +248,7 @@ impl Storage {
 
         let headers_json = serde_json::to_string(&task.headers).unwrap_or_else(|_| "{}".to_string());
         let sha_verified_int = task.sha256_verified.map(|b| if b { 1i32 } else { 0i32 });
+        let hash_verified_int = task.hash_verified.map(|b| if b { 1i32 } else { 0i32 });
         let media_options_json: Option<String> = task
             .media_options
             .as_ref()
@@ -222,7 +269,8 @@ impl Storage {
                 expected_sha256, computed_sha256, sha256_verified,
                 anti_ban_triggered, anti_ban_note, dynamic_splits_count,
                 error_message, created_at_ms, completed_at_ms, media_options_json,
-                auto_upload_json, auto_upload_status, auto_upload_note
+                auto_upload_json, auto_upload_status, auto_upload_note,
+                expected_hash, computed_hash, hash_verified, hash_algorithm, network_interrupted
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12,
@@ -232,7 +280,8 @@ impl Storage {
                 ?21, ?22, ?23,
                 ?24, ?25, ?26,
                 ?27, ?28, ?29, ?30,
-                ?31, ?32, ?33
+                ?31, ?32, ?33,
+                ?34, ?35, ?36, ?37, ?38
             )
             ON CONFLICT(id) DO UPDATE SET
                 url = excluded.url,
@@ -265,7 +314,12 @@ impl Storage {
                 media_options_json = excluded.media_options_json,
                 auto_upload_json = excluded.auto_upload_json,
                 auto_upload_status = excluded.auto_upload_status,
-                auto_upload_note = excluded.auto_upload_note
+                auto_upload_note = excluded.auto_upload_note,
+                expected_hash = excluded.expected_hash,
+                computed_hash = excluded.computed_hash,
+                hash_verified = excluded.hash_verified,
+                hash_algorithm = excluded.hash_algorithm,
+                network_interrupted = excluded.network_interrupted
             ",
             params![
                 task.id,
@@ -301,6 +355,11 @@ impl Storage {
                 auto_upload_json,
                 task.auto_upload_status,
                 task.auto_upload_note,
+                task.expected_hash,
+                task.computed_hash,
+                hash_verified_int,
+                task.hash_algorithm,
+                task.network_interrupted as i32,
             ],
         )?;
 
@@ -387,7 +446,8 @@ impl Storage {
                 expected_sha256, computed_sha256, sha256_verified,
                 anti_ban_triggered, anti_ban_note, dynamic_splits_count,
                 error_message, created_at_ms, completed_at_ms, media_options_json,
-                auto_upload_json, auto_upload_status, auto_upload_note
+                auto_upload_json, auto_upload_status, auto_upload_note,
+                expected_hash, computed_hash, hash_verified, hash_algorithm, network_interrupted
              FROM tasks ORDER BY created_at_ms DESC",
         )?;
 
@@ -403,6 +463,7 @@ impl Storage {
             let auto_upload_json: Option<String> = row.get(30)?;
             let auto_upload: Option<AutoUploadTarget> =
                 auto_upload_json.and_then(|s| serde_json::from_str(&s).ok());
+            let hash_ver: Option<i32> = row.get(35)?;
 
             Ok(DownloadTask {
                 id,
@@ -431,6 +492,11 @@ impl Storage {
                 expected_sha256: row.get(20)?,
                 computed_sha256: row.get(21)?,
                 sha256_verified: sha_ver.map(|v| v != 0),
+                expected_hash: row.get(33)?,
+                computed_hash: row.get(34)?,
+                hash_verified: hash_ver.map(|v| v != 0),
+                hash_algorithm: row.get(36)?,
+                network_interrupted: row.get::<_, i32>(37)? != 0,
                 anti_ban_triggered: row.get::<_, i32>(23)? != 0,
                 anti_ban_note: row.get(24)?,
                 dynamic_splits_count: row.get::<_, i64>(25)?.max(0) as u32,
@@ -546,6 +612,241 @@ impl Storage {
             "DELETE FROM upload_records WHERE status != 'uploading'",
             [],
         )?;
+        Ok(())
+    }
+
+    pub fn get_remote_cache(
+        &self,
+        cache_key: &str,
+        now_ms: u64,
+    ) -> Result<Option<RemoteCacheEntry>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT payload_json, next_page_token, updated_at_ms, expires_at_ms
+             FROM remote_index_cache WHERE cache_key = ?1",
+        )?;
+        let mut rows = stmt.query(params![cache_key])?;
+        if let Some(row) = rows.next()? {
+            let expires = row.get::<_, i64>(3)?.max(0) as u64;
+            if expires > now_ms {
+                return Ok(Some(RemoteCacheEntry {
+                    payload_json: row.get(0)?,
+                    next_page_token: row.get(1)?,
+                    updated_at_ms: row.get::<_, i64>(2)?.max(0) as u64,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_remote_cache(
+        &self,
+        cache_key: &str,
+        target_kind: &str,
+        profile_id: &str,
+        folder_key: &str,
+        payload_json: &str,
+        next_page_token: Option<&str>,
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        let expires_at_ms = now_ms.saturating_add(ttl_ms);
+        conn.execute(
+            "INSERT INTO remote_index_cache (
+                cache_key, target_kind, profile_id, folder_key, payload_json,
+                next_page_token, updated_at_ms, expires_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                next_page_token = excluded.next_page_token,
+                updated_at_ms = excluded.updated_at_ms,
+                expires_at_ms = excluded.expires_at_ms",
+            params![
+                cache_key,
+                target_kind,
+                profile_id,
+                folder_key,
+                payload_json,
+                next_page_token,
+                now_ms as i64,
+                expires_at_ms as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn invalidate_remote_cache(
+        &self,
+        target_kind: &str,
+        profile_id: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        if let Some(pid) = profile_id {
+            conn.execute(
+                "DELETE FROM remote_index_cache WHERE target_kind = ?1 AND profile_id = ?2",
+                params![target_kind, pid],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM remote_index_cache WHERE target_kind = ?1",
+                params![target_kind],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_site_profiles(&self) -> Result<Vec<SiteProfile>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, domain_pattern, headers_json, cookie, user_agent, referer,
+                    max_connections, enabled, updated_at_ms
+             FROM site_profiles ORDER BY updated_at_ms DESC, name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let headers_raw: String = row.get(3)?;
+            let headers_plain = dpapi_unprotect_string(&headers_raw);
+            let headers: HashMap<String, String> =
+                serde_json::from_str(&headers_plain).unwrap_or_default();
+            let cookie_raw: String = row.get(4)?;
+            let cookie = dpapi_unprotect_string(&cookie_raw);
+            let max_conn: Option<i32> = row.get(7)?;
+            Ok(SiteProfile {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                domain_pattern: row.get(2)?,
+                headers,
+                cookie,
+                user_agent: row.get(5)?,
+                referer: row.get(6)?,
+                max_connections: max_conn.map(|v| v.clamp(1, 64) as u8),
+                enabled: row.get::<_, i32>(8)? != 0,
+                updated_at_ms: row.get::<_, i64>(9)?.max(0) as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_site_profile(&self, mut profile: SiteProfile) -> Result<SiteProfile> {
+        profile.name = profile.name.trim().to_string();
+        profile.domain_pattern = profile.domain_pattern.trim().to_string();
+        if profile.domain_pattern.is_empty() {
+            anyhow::bail!("網站設定檔的網域規則不可為空");
+        }
+        if profile.name.is_empty() {
+            profile.name = profile.domain_pattern.clone();
+        }
+        if profile.id.trim().is_empty() {
+            profile.id = uuid::Uuid::new_v4().to_string();
+        } else {
+            profile.id = profile.id.trim().to_string();
+        }
+        profile.max_connections = profile.max_connections.map(|c| c.clamp(1, 64));
+        profile.updated_at_ms = crate::coordinator::now_ms();
+
+        let headers_plain =
+            serde_json::to_string(&profile.headers).unwrap_or_else(|_| "{}".to_string());
+        let headers_protected = dpapi_protect_string(&headers_plain);
+        let cookie_protected = dpapi_protect_string(&profile.cookie);
+
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO site_profiles (
+                id, name, domain_pattern, headers_json, cookie, user_agent, referer,
+                max_connections, enabled, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                domain_pattern = excluded.domain_pattern,
+                headers_json = excluded.headers_json,
+                cookie = excluded.cookie,
+                user_agent = excluded.user_agent,
+                referer = excluded.referer,
+                max_connections = excluded.max_connections,
+                enabled = excluded.enabled,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                profile.id,
+                profile.name,
+                profile.domain_pattern,
+                headers_protected,
+                cookie_protected,
+                profile.user_agent,
+                profile.referer,
+                profile.max_connections.map(|v| v as i32),
+                profile.enabled as i32,
+                profile.updated_at_ms as i64,
+            ],
+        )?;
+        Ok(profile)
+    }
+
+    pub fn delete_site_profile(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM site_profiles WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_site_profiles_crud_and_remote_cache() -> Result<()> {
+        let tmp = std::env::temp_dir().join(format!("fluxget_storage_{}", uuid::Uuid::new_v4()));
+        let db = tmp.join("fluxget.sqlite3");
+        let st = Storage::open(&db)?;
+
+        let mut hdrs = HashMap::new();
+        hdrs.insert("X-Token".to_string(), "secret_tok".to_string());
+        let saved = st.upsert_site_profile(SiteProfile {
+            id: String::new(),
+            name: "MyCDN".to_string(),
+            domain_pattern: "*.cdn.example.com".to_string(),
+            headers: hdrs,
+            cookie: "sid=abc123".to_string(),
+            user_agent: "CustomUA/1.0".to_string(),
+            referer: "https://cdn.example.com".to_string(),
+            max_connections: Some(12),
+            enabled: true,
+            updated_at_ms: 0,
+        })?;
+        assert!(!saved.id.is_empty());
+
+        let list = st.list_site_profiles()?;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].cookie, "sid=abc123");
+        assert_eq!(
+            list[0].headers.get("X-Token").map(String::as_str),
+            Some("secret_tok")
+        );
+
+        st.delete_site_profile(&saved.id)?;
+        assert!(st.list_site_profiles()?.is_empty());
+
+        st.put_remote_cache(
+            "gdrive|root",
+            "gdrive",
+            "",
+            "root",
+            "[{\"id\":\"1\"}]",
+            Some("tok2"),
+            1000,
+            5000,
+        )?;
+        assert!(st.get_remote_cache("gdrive|root", 3000)?.is_some());
+        assert!(st.get_remote_cache("gdrive|root", 7000)?.is_none());
+
+        st.invalidate_remote_cache("gdrive", None)?;
+        assert!(st.get_remote_cache("gdrive|root", 2000)?.is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
         Ok(())
     }
 }

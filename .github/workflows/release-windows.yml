@@ -39,12 +39,38 @@ jobs:
       - name: Build Tauri v2 Windows 10/11 NSIS & MSI Installers
         run: npx tauri build
 
-      - name: Upload Windows Installer Artifacts
+      - name: Package Portable ZIP & SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $portableDir = "target/release/portable-stage"
+          Remove-Item -Recurse -Force $portableDir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item "target/release/fluxget-desktop.exe" (Join-Path $portableDir "FluxGet.exe")
+          Copy-Item "target/release/fluxget-native-host.exe" (Join-Path $portableDir "fluxget-native-host.exe")
+          Copy-Item -Recurse "browser-extension" (Join-Path $portableDir "browser-extension")
+          New-Item -ItemType File -Force -Path (Join-Path $portableDir ".portable") | Out-Null
+          $zipPath = "target/release/FluxGet-Windows-x64-portable.zip"
+          Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$portableDir\*" -DestinationPath $zipPath -Force
+
+          $artifacts = @()
+          $artifacts += Get-ChildItem "target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue
+          $artifacts += Get-ChildItem "target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
+          $artifacts += Get-Item $zipPath
+          $lines = foreach ($item in $artifacts) {
+            $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($item.Name)"
+          }
+          [System.IO.File]::WriteAllLines("target/release/SHA256SUMS.txt", $lines, (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Upload Windows Installer & Portable Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: FluxGet-Windows-x64-Installers
           path: |
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
+            target/release/FluxGet-Windows-x64-portable.zip
+            target/release/SHA256SUMS.txt
             target/release/fluxget-native-host.exe
             browser-extension/**

@@ -1,6 +1,7 @@
 pub mod automation;
 pub mod bridge;
 pub mod coordinator;
+pub mod curl_parser;
 pub mod disk;
 pub mod engine;
 pub mod gdrive;
@@ -11,23 +12,31 @@ pub mod models;
 pub mod platform;
 pub mod probe;
 pub mod rclone;
+pub mod remote_browse;
 pub mod storage;
 pub mod torrent;
 pub mod webdav;
 
 pub use automation::FileHashesResult;
 pub use bridge::{build_bridge_router, start_bridge_server};
-pub use engine::DownloadEngine;
+pub use curl_parser::{parse_curl_or_iwr, ParsedCommandRequest};
+pub use disk::{compute_file_md5, compute_file_sha256, parse_expected_hash};
+pub use engine::{DownloadEngine, APP_VERSION};
 pub use gdrive::{GdriveExpandedFile, GdriveFileItem, GdriveFolderExpandResult, GdriveStatus};
 pub use grabber::{GrabbedLinkItem, SiteGrabResult};
 pub use media::{is_media_platform_url, normalize_media_url};
 pub use models::*;
+pub use platform::WakeLockGuard;
 pub use rclone::{RcloneDriveStatus, RcloneManager};
+pub use remote_browse::{
+    GoogleDocExportOption, RemoteBrowseItem, RemoteBrowseQuery, RemoteBrowseResult,
+    RemoteMatchMode, RemoteSearchScope, RemoteSortDir, RemoteSortField, RemoteTargetKind,
+};
 pub use torrent::{
     AddTorrentRequest, BtManager, BtSettings, TorrentFileItem, TorrentProbeResult,
     TorrentTaskSnapshot,
 };
-pub use webdav::{WebDavEntry, WebDavProfile, WebDavUploadProgress};
+pub use webdav::{parse_webdav_date_ms, WebDavEntry, WebDavProfile, WebDavUploadProgress};
 
 #[cfg(test)]
 mod tests {
@@ -113,6 +122,7 @@ mod tests {
                 speed_limit_bps: 0,
                 headers: HashMap::new(),
                 expected_sha256: Some(expected_sha.clone()),
+                expected_hash: None,
                 start_immediately: Some(true),
                 auto_upload: None,
             })
@@ -385,6 +395,7 @@ mod tests {
                 speed_limit_bps: 0,
                 headers: HashMap::new(),
                 expected_sha256: None,
+                expected_hash: None,
                 start_immediately: Some(false),
                 auto_upload: None,
             })
@@ -513,6 +524,7 @@ mod tests {
                 speed_limit_bps: 0,
                 headers: hdrs.clone(),
                 expected_sha256: None,
+                expected_hash: None,
                 start_immediately: Some(false),
                 auto_upload: Some(AutoUploadTarget {
                     kind: "smb".to_string(),
@@ -556,6 +568,7 @@ mod tests {
                 speed_limit_bps: 0,
                 headers: hdrs,
                 expected_sha256: None,
+                expected_hash: None,
                 start_immediately: Some(false),
                 auto_upload: Some(AutoUploadTarget {
                     kind: "webdav".to_string(),

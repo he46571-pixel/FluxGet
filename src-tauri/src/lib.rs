@@ -1,7 +1,9 @@
 pub mod commands;
+pub mod updater;
 
 use commands::AppState;
-use fluxget_core::{start_bridge_server, DownloadEngine, TaskStatus};
+use fluxget_core::{start_bridge_server, DownloadEngine, TaskStatus, UpdateProgressSnapshot};
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::{ProgressBarState, ProgressBarStatus};
@@ -50,6 +52,8 @@ pub fn run() {
             app.manage(AppState {
                 engine: engine.clone(),
                 pending_torrent_path: std::sync::Mutex::new(initial_torrent),
+                update_progress: Arc::new(Mutex::new(UpdateProgressSnapshot::default())),
+                update_lock: Arc::new(tokio::sync::Mutex::new(())),
             });
 
             let app_handle = app.handle().clone();
@@ -286,6 +290,13 @@ pub fn run() {
             commands::export_backup_bundle_cmd,
             commands::import_backup_bundle_cmd,
             commands::check_app_update_cmd,
+            commands::download_and_apply_update_cmd,
+            commands::get_update_progress_cmd,
+            commands::remote_browse_cmd,
+            commands::site_profile_list_cmd,
+            commands::site_profile_save_cmd,
+            commands::site_profile_delete_cmd,
+            commands::parse_curl_cmd,
             commands::rclone_status_cmd,
             commands::rclone_install_cmd,
             commands::rclone_authorize_cmd,

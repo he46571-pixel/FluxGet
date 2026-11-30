@@ -73,6 +73,11 @@ export interface DownloadTask {
   expectedSha256: string | null;
   computedSha256: string | null;
   sha256Verified: boolean | null;
+  expectedHash?: string | null;
+  computedHash?: string | null;
+  hashVerified?: boolean | null;
+  hashAlgorithm?: string | null;
+  networkInterrupted?: boolean;
   antiBanTriggered: boolean;
   antiBanNote: string | null;
   dynamicSplitsCount: number;
@@ -222,6 +227,7 @@ export interface AddTaskRequest {
   speedLimitBps?: number;
   headers?: Record<string, string>;
   expectedSha256?: string;
+  expectedHash?: string;
   startImmediately?: boolean;
   autoUpload?: AutoUploadTarget | null;
 }
@@ -256,12 +262,40 @@ export interface BackupImportSummary {
   rulesCount: number;
 }
 
+export type UpdateChannel = 'stable' | 'beta';
+
 export interface AppUpdateInfo {
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
   releaseUrl: string;
   notes: string;
+  channel?: string;
+  installMode?: string;
+  assetName?: string | null;
+  assetUrl?: string | null;
+  assetSize?: number | null;
+  expectedSha256?: string | null;
+  publishedAt?: string | null;
+}
+
+export interface UpdateProgressSnapshot {
+  active: boolean;
+  stage: 'idle' | 'downloading' | 'verifying' | 'staging' | 'applying' | 'error' | string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBps: number;
+  error?: string | null;
+}
+
+export interface UpdateApplyResult {
+  started: boolean;
+  installMode: string;
+  stagedPath: string;
+  sha256Verified: boolean;
+  willRestart: boolean;
+  message: string;
 }
 
 export interface RcloneDriveStatus {
@@ -311,6 +345,10 @@ export interface EngineSettings {
   language?: string;
   autoUploadTarget?: AutoUploadTarget | null;
   alwaysMinimizeToTray?: boolean;
+  wakeLockEnabled?: boolean;
+  slowTailEjectionEnabled?: boolean;
+  autoResumeOnNetworkRecovery?: boolean;
+  updateChannel?: UpdateChannel;
 }
 
 export interface FileHashesResult {
@@ -470,6 +508,7 @@ export interface WebDavEntry {
   isDir: boolean;
   size: number;
   modified: string | null;
+  modifiedEpochMs?: number | null;
   contentType: string | null;
 }
 
@@ -534,4 +573,94 @@ export interface BrowseUploadTargetResult {
   parentPath: string | null;
   canGoUp: boolean;
   folders: BrowseUploadFolderItem[];
+}
+
+export type RemoteTargetKind = 'gdrive' | 'webdav' | 'local' | 'smb';
+export type RemoteSortField = 'name' | 'modifiedTime' | 'size' | 'ext';
+export type RemoteSortDir = 'asc' | 'desc';
+export type RemoteSearchScope = 'currentDir' | 'recursive' | 'global';
+export type RemoteMatchMode = 'contains' | 'exact' | 'wildcard' | 'regex';
+
+export interface GoogleDocExportOption {
+  format: string;
+  mimeType: string;
+  label: string;
+}
+
+export interface RemoteBrowseQuery {
+  targetKind: RemoteTargetKind;
+  profileId?: string | null;
+  folderIdOrPath: string;
+  sortBy?: RemoteSortField;
+  sortDir?: RemoteSortDir;
+  foldersFirst?: boolean;
+  searchQuery?: string | null;
+  searchScope?: RemoteSearchScope;
+  matchMode?: RemoteMatchMode;
+  extFilters?: string[];
+  onlyFolders?: boolean;
+  minSizeBytes?: number | null;
+  maxSizeBytes?: number | null;
+  modifiedAfterMs?: number | null;
+  modifiedBeforeMs?: number | null;
+  pageToken?: string | null;
+  pageSize?: number | null;
+  forceRefresh?: boolean;
+}
+
+export interface RemoteBrowseItem {
+  id: string;
+  name: string;
+  path: string;
+  ext: string;
+  isFolder: boolean;
+  size: number;
+  mimeType?: string | null;
+  modifiedTime?: string | null;
+  modifiedEpochMs?: number | null;
+  md5Checksum?: string | null;
+  sha256Checksum?: string | null;
+  isGoogleDoc?: boolean;
+  exportFormats?: GoogleDocExportOption[];
+  fullUrl?: string | null;
+}
+
+export interface RemoteBrowseResult {
+  targetKind: RemoteTargetKind;
+  currentPath: string;
+  currentLabel: string;
+  parentPath?: string | null;
+  canGoUp: boolean;
+  items: RemoteBrowseItem[];
+  totalMatched: number;
+  nextPageToken?: string | null;
+  hasMore: boolean;
+  fromCache: boolean;
+  cachedAtMs?: number | null;
+  truncated?: boolean;
+}
+
+export interface SiteProfile {
+  id: string;
+  name: string;
+  domainPattern: string;
+  headers: Record<string, string>;
+  cookie: string;
+  userAgent: string;
+  referer: string;
+  maxConnections?: number | null;
+  enabled: boolean;
+  updatedAtMs: number;
+}
+
+export interface ParsedCommandRequest {
+  kind: 'curl' | 'powershell' | string;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  cookie?: string | null;
+  referer?: string | null;
+  userAgent?: string | null;
+  filename?: string | null;
+  insecureTls: boolean;
 }

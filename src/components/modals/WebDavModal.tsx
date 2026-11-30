@@ -8,8 +8,6 @@ import {
   HardDrive,
   Loader2,
   Plus,
-  RefreshCw,
-  Search,
   Server,
   ShieldCheck,
   Trash2,
@@ -17,10 +15,16 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { useRemoteBrowser } from '../../hooks/useRemoteBrowser';
 import { fluxClient, isTauriRuntime } from '../../ipc/client';
-import type { WebDavEntry, WebDavProfile, WebDavUploadProgress } from '../../ipc/types';
+import type {
+  RemoteBrowseItem,
+  WebDavProfile,
+  WebDavUploadProgress,
+} from '../../ipc/types';
 import { useDownloadStore } from '../../stores/useDownloadStore';
 import { formatBytes, formatSpeed } from '../../utils/format';
+import { RemoteSortSearchBar } from '../common/RemoteSortSearchBar';
 import { LocalUploadPanel } from './LocalUploadPanel';
 
 interface WebDavModalProps {
@@ -37,6 +41,13 @@ const EMPTY_PROFILE: WebDavProfile = {
   allowInsecureTls: false,
 };
 
+function formatEntryDate(item: RemoteBrowseItem): string {
+  if (item.modifiedEpochMs && item.modifiedEpochMs > 0) {
+    return new Date(item.modifiedEpochMs).toLocaleString();
+  }
+  return item.modifiedTime ?? '';
+}
+
 export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
   const tasks = useDownloadStore((s) => s.tasks);
   const showToast = useDownloadStore((s) => s.showToast);
@@ -50,10 +61,6 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const [currentPath, setCurrentPath] = useState('/');
-  const [entries, setEntries] = useState<WebDavEntry[]>([]);
-  const [loadingDir, setLoadingDir] = useState(false);
-  const [searchText, setSearchText] = useState('');
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [downloading, setDownloading] = useState(false);
 
@@ -63,6 +70,15 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const browser = useRemoteBrowser({
+    targetKind: 'webdav',
+    profileId: activeProfileId || null,
+    initialPath: '/',
+    pageSize: 200,
+    autoLoad: false,
+  });
+  const { loadInitial: loadBrowserInitial, setItems: setBrowserItems } = browser;
 
   useEffect(() => {
     if (!open || !uploading) {
@@ -87,29 +103,28 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
   }, [open, uploading]);
 
   const activeProfileIdRef = useRef(activeProfileId);
-  activeProfileIdRef.current = activeProfileId;
+  useEffect(() => {
+    activeProfileIdRef.current = activeProfileId;
+  }, [activeProfileId]);
 
-  const loadDir = useCallback(async (profileId: string, relPath: string) => {
-    if (!profileId) return;
-    setLoadingDir(true);
-    setError(null);
-    try {
-      const list = await fluxClient.webdavListDir(profileId, relPath);
-      setEntries(list);
-      setCurrentPath(relPath || '/');
+  const loadDir = useCallback(
+    async (profileId: string, relPath: string, forceRefresh = false) => {
+      if (!profileId) return;
       setSelectedPaths([]);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoadingDir(false);
-    }
-  }, []);
+      await loadBrowserInitial(forceRefresh, {
+        targetKind: 'webdav',
+        profileId,
+        folderIdOrPath: relPath || '/',
+      });
+    },
+    [loadBrowserInitial],
+  );
 
   useEffect(() => {
     if (!open) return;
     setError(null);
     setNotice(null);
-    setSearchText('');
+    setSelectedPaths([]);
     void fluxClient
       .webdavListProfiles()
       .then((list) => {
@@ -122,18 +137,20 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
           void loadDir(targetId, '/');
         } else {
           setActiveProfileId('');
-          setEntries([]);
+          setBrowserItems([]);
           setForm(EMPTY_PROFILE);
           setEditing(true);
         }
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [open, loadDir, webdavPresetProfileId]);
+  }, [open, loadDir, webdavPresetProfileId, setBrowserItems]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? null,
     [profiles, activeProfileId],
   );
+
+  const currentPath = browser.currentPath || '/';
 
   const breadcrumbs = useMemo(() => {
     const parts = currentPath.split('/').filter(Boolean);
@@ -146,15 +163,9 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
     return nodes;
   }, [currentPath]);
 
-  const filteredEntries = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter((e) => e.name.toLowerCase().includes(q));
-  }, [entries, searchText]);
-
   const selectableFiles = useMemo(
-    () => filteredEntries.filter((e) => !e.isDir),
-    [filteredEntries],
+    () => browser.items.filter((e) => !e.isFolder),
+    [browser.items],
   );
 
   const completedTasks = useMemo(
@@ -187,7 +198,7 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
           setNotice(summary);
           showToast(summary, 'success');
         }
-        await loadDir(activeProfileId, currentPath);
+        await loadDir(activeProfileId, currentPath, true);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -221,7 +232,6 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
     setActiveProfileId(nextId);
     setEditing(false);
     setNotice(null);
-    setSearchText('');
     void loadDir(nextId, '/');
   };
 
@@ -252,10 +262,10 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
         const nextId = nextList[0].id;
         setActiveProfileId(nextId);
         setEditing(false);
-        await loadDir(nextId, '/');
+        await loadDir(nextId, '/', true);
       } else {
         setActiveProfileId('');
-        setEntries([]);
+        browser.setItems([]);
         setForm(EMPTY_PROFILE);
         setEditing(true);
       }
@@ -291,7 +301,7 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
       setActiveProfileId(saved.id);
       setEditing(false);
       setNotice(`已儲存 WebDAV 伺服器「${saved.name}」`);
-      await loadDir(saved.id, '/');
+      await loadDir(saved.id, '/', true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -299,12 +309,12 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
     }
   };
 
-  const handleDownloadSingle = async (entry: WebDavEntry) => {
-    if (!activeProfileId || entry.isDir) return;
+  const handleDownloadSingle = async (item: RemoteBrowseItem) => {
+    if (!activeProfileId || item.isFolder) return;
     setError(null);
     try {
-      await fluxClient.webdavDownloadFile(activeProfileId, entry.path, entry.name);
-      const msg = `已加入多線程高速下載：${entry.name}`;
+      await fluxClient.webdavDownloadFile(activeProfileId, item.path, item.name);
+      const msg = `已加入多線程高速下載：${item.name}`;
       setNotice(msg);
       showToast(msg, 'success');
     } catch (err) {
@@ -320,7 +330,7 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
     try {
       let count = 0;
       for (const path of selectedPaths) {
-        const entry = entries.find((e) => e.path === path);
+        const entry = browser.items.find((e) => e.path === path);
         await fluxClient.webdavDownloadFile(activeProfileId, path, entry?.name);
         count++;
       }
@@ -349,7 +359,7 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
       const msg = `上傳完成：${targetUrl}`;
       setNotice(msg);
       showToast('已成功將完成檔案上傳至 WebDAV 伺服器！', 'success');
-      await loadDir(activeProfileId, currentPath);
+      await loadDir(activeProfileId, currentPath, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -357,11 +367,13 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
     }
   };
 
+  const activeError = error || browser.error;
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal-card"
-        style={{ width: 'min(840px, 96vw)' }}
+        style={{ width: 'min(860px, 96vw)' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
@@ -381,7 +393,7 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
             </div>
           )}
 
-          {error && <div className="alert-banner danger">{error}</div>}
+          {activeError && <div className="alert-banner danger">{activeError}</div>}
           {notice && <div className="alert-banner info">{notice}</div>}
 
           {activeProfileId.startsWith('rclone-gdrive-') && (
@@ -627,45 +639,38 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
             </form>
           ) : activeProfile ? (
             <>
-              {/* Breadcrumbs & Search */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', fontSize: '12.5px' }}>
-                  {breadcrumbs.map((b, idx) => (
-                    <React.Fragment key={b.path}>
-                      {idx > 0 && <span style={{ color: 'var(--text-muted)' }}>/</span>}
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ height: '26px', padding: '0 8px', fontSize: '12px' }}
-                        onClick={() => void loadDir(activeProfile.id, b.path)}
-                      >
-                        {b.label}
-                      </button>
-                    </React.Fragment>
-                  ))}
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <div className="search-box" style={{ width: '210px', height: '30px' }}>
-                    <Search size={13} style={{ color: 'var(--text-muted)' }} />
-                    <input
-                      type="text"
-                      placeholder="篩選目前目錄..."
-                      value={searchText}
-                      onChange={(e) => setSearchText(e.target.value)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-icon"
-                    style={{ height: '30px', width: '30px' }}
-                    onClick={() => void loadDir(activeProfile.id, currentPath)}
-                    title="重新整理目錄"
-                  >
-                    <RefreshCw size={13} />
-                  </button>
-                </div>
+              {/* Breadcrumbs */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', fontSize: '12.5px' }}>
+                {breadcrumbs.map((b, idx) => (
+                  <React.Fragment key={b.path}>
+                    {idx > 0 && <span style={{ color: 'var(--text-muted)' }}>/</span>}
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ height: '26px', padding: '0 8px', fontSize: '12px' }}
+                      onClick={() => void loadDir(activeProfile.id, b.path)}
+                    >
+                      {b.label}
+                    </button>
+                  </React.Fragment>
+                ))}
               </div>
+
+              {/* Sort & Precision Search Bar */}
+              <RemoteSortSearchBar
+                allowScopes
+                showSizeDateFilters
+                query={browser.query}
+                onChange={browser.setQueryPatch}
+                onRefresh={() => void loadDir(activeProfile.id, currentPath, true)}
+                onReset={() => browser.resetFilters(true)}
+                loading={browser.loading}
+                fromCache={browser.fromCache}
+                cachedAtMs={browser.cachedAtMs}
+                truncated={browser.truncated}
+                totalMatched={browser.totalMatched}
+                itemCount={browser.items.length}
+              />
 
               {/* Remote File List */}
               <div
@@ -677,104 +682,154 @@ export const WebDavModal: React.FC<WebDavModalProps> = ({ open, onClose }) => {
                   background: 'var(--bg-sidebar)',
                 }}
               >
-                {loadingDir ? (
+                {browser.loading ? (
                   <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
                     <Loader2 size={18} /> 正在讀取 WebDAV 目錄清單...
                   </div>
-                ) : filteredEntries.length === 0 ? (
+                ) : browser.items.length === 0 ? (
                   <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                    此目錄內目前沒有檔案或資料夾。
+                    沒有符合條件的檔案或資料夾。
                   </div>
                 ) : (
-                  filteredEntries.map((item) => (
-                    <div
-                      key={item.path}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '10px',
-                        padding: '8px 12px',
-                        borderBottom: '1px solid var(--border-subtle)',
-                        cursor: item.isDir ? 'pointer' : 'default',
-                      }}
-                      onDoubleClick={() => {
-                        if (item.isDir) {
-                          setSearchText('');
-                          void loadDir(activeProfile.id, item.path);
-                        }
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
-                        {item.isDir ? (
-                          <Folder size={16} style={{ color: 'var(--status-warning)', flexShrink: 0 }} />
-                        ) : (
-                          <input
-                            type="checkbox"
-                            className="task-checkbox"
-                            checked={selectedPaths.includes(item.path)}
-                            onChange={() => toggleSelect(item.path)}
-                          />
-                        )}
-                        {!item.isDir && (
-                          <FileIcon size={15} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
-                        )}
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            fontSize: '13px',
-                            fontWeight: item.isDir ? 600 : 400,
-                          }}
-                          title={item.path}
-                        >
-                          {item.name}
-                        </span>
-                      </div>
+                  browser.items.map((item) => {
+                    const dateStr = formatEntryDate(item);
+                    return (
+                      <div
+                        key={item.path}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          padding: '8px 12px',
+                          borderBottom: '1px solid var(--border-subtle)',
+                          cursor: item.isFolder ? 'pointer' : 'default',
+                        }}
+                        onDoubleClick={() => {
+                          if (item.isFolder) {
+                            void browser.navigateTo(item.path);
+                            setSelectedPaths([]);
+                          }
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+                          {item.isFolder ? (
+                            <Folder size={16} style={{ color: 'var(--status-warning)', flexShrink: 0 }} />
+                          ) : (
+                            <input
+                              type="checkbox"
+                              className="task-checkbox"
+                              checked={selectedPaths.includes(item.path)}
+                              onChange={() => toggleSelect(item.path)}
+                            />
+                          )}
+                          {!item.isFolder && (
+                            <FileIcon size={15} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
+                          )}
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                fontSize: '13px',
+                                fontWeight: item.isFolder ? 600 : 400,
+                              }}
+                              title={item.path}
+                            >
+                              {item.name}
+                            </div>
+                            {browser.query.searchScope !== 'currentDir' && item.path !== `/${item.name}` && (
+                              <div
+                                className="mono"
+                                style={{
+                                  fontSize: '10.5px',
+                                  color: 'var(--text-muted)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {item.path}
+                              </div>
+                            )}
+                          </div>
+                        </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-                        {!item.isDir && (
-                          <span className="num-tabular" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                            {formatBytes(item.size)}
-                          </span>
-                        )}
-                        {item.modified && (
-                          <span
-                            className="num-tabular"
-                            style={{ fontSize: '11px', color: 'var(--text-muted)', maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                            title={item.modified}
-                          >
-                            {item.modified}
-                          </span>
-                        )}
-                        {item.isDir ? (
-                          <button
-                            type="button"
-                            className="btn"
-                            style={{ height: '26px', fontSize: '11.5px' }}
-                            onClick={() => {
-                              setSearchText('');
-                              void loadDir(activeProfile.id, item.path);
-                            }}
-                          >
-                            進入資料夾
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            style={{ height: '26px', fontSize: '11.5px' }}
-                            onClick={() => void handleDownloadSingle(item)}
-                          >
-                            <Download size={12} /> 下載
-                          </button>
-                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                          {!item.isFolder && (
+                            <span className="num-tabular" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                              {formatBytes(item.size)}
+                            </span>
+                          )}
+                          {dateStr && (
+                            <span
+                              className="num-tabular"
+                              style={{
+                                fontSize: '11px',
+                                color: 'var(--text-muted)',
+                                maxWidth: '150px',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={item.modifiedTime ?? dateStr}
+                            >
+                              {dateStr}
+                            </span>
+                          )}
+                          {item.isFolder ? (
+                            <button
+                              type="button"
+                              className="btn"
+                              style={{ height: '26px', fontSize: '11.5px' }}
+                              onClick={() => {
+                                void browser.navigateTo(item.path);
+                                setSelectedPaths([]);
+                              }}
+                            >
+                              進入資料夾
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ height: '26px', fontSize: '11.5px' }}
+                              onClick={() => void handleDownloadSingle(item)}
+                            >
+                              <Download size={12} /> 下載
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
+
+              {browser.hasMore && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: '28px', fontSize: '12px' }}
+                    disabled={browser.loadingMore}
+                    onClick={() => void browser.loadMore()}
+                  >
+                    {browser.loadingMore ? <Loader2 size={13} /> : null}
+                    載入更多 (Load More)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: '28px', fontSize: '12px' }}
+                    disabled={browser.loadingAll}
+                    onClick={() => void browser.loadAll()}
+                  >
+                    {browser.loadingAll ? '載入全部中...' : '載入全部 (Load All)'}
+                  </button>
+                </div>
+              )}
 
               {/* Upload Completed Local File Bar */}
               <div
