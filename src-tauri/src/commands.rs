@@ -1,14 +1,16 @@
 use fluxget_core::{
-    AddTaskRequest, AddTorrentRequest, AppUpdateInfo, ArchivePreviewResult, BackupImportSummary,
-    BatchUploadResult, BtSettings, CloudExplorerTarget, CloudTransferProgress,
-    CloudTransferRequest, DiskSpaceInfo, DownloadEngine, DownloadTask, EngineSettings,
-    FileHashesResult, GdriveAccountSummary, GdriveFileItem, GdriveFolderExpandResult, GdriveStatus,
-    MediaInstallProgress, MediaInterceptPayload, MediaProbeResult, MediaTaskRequest,
-    MediaToolsStatus, ParsedCommandRequest, PlatformInfo, ProbeRequest, ProbeResult,
-    RcloneDriveStatus, RemoteBrowseQuery, RemoteBrowseResult, SiteGrabResult, SiteProfile,
-    TaskDetailSnapshot, TaskTuningUpdate, TelemetrySnapshot, TorrentProbeResult,
-    TorrentTaskSnapshot, UpdateApplyResult, UpdateProgressSnapshot, WebDavEntry, WebDavProfile,
-    WebDavUploadProgress,
+    AddTaskRequest, AddTorrentRequest, AiCommandAction, AiConnectionTestResult, AiDiagnosisResult,
+    AiProviderConfig, AiSuggestedFix, AppUpdateInfo, ArchivePreviewResult, BackupImportSummary,
+    BatchUploadResult, BtSettings, CleanedFilenameResult, CloudExplorerTarget,
+    CloudTransferProgress, CloudTransferRequest, DiskSpaceInfo, DohProvider, DownloadEngine,
+    DownloadTask, EngineSettings, FileHashesResult, GdriveAccountSummary, GdriveFileItem,
+    GdriveFolderExpandResult, GdriveStatus, MediaInstallProgress, MediaInterceptPayload,
+    MediaProbeResult, MediaTaskRequest, MediaToolsStatus, MirrorProbeResult,
+    ModelHubEnqueueRequest, ModelHubInspectResult, ParsedCommandRequest, PlatformInfo,
+    ProbeRequest, ProbeResult, RcloneDriveStatus, RemoteBrowseQuery, RemoteBrowseResult,
+    SiteGrabResult, SiteProfile, TaskDetailSnapshot, TaskTuningUpdate, TelemetrySnapshot,
+    TorrentProbeResult, TorrentTaskSnapshot, UpdateApplyResult, UpdateProgressSnapshot,
+    WebDavEntry, WebDavProfile, WebDavUploadProgress,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1090,4 +1092,135 @@ pub async fn preview_local_archive_cmd(
         .preview_local_archive(task_id.as_deref(), file_path.as_deref())
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn probe_mirrors_cmd(
+    state: State<'_, AppState>,
+    url: String,
+    mirror_urls: Vec<String>,
+    headers: Option<HashMap<String, String>>,
+    proxy_override: Option<String>,
+) -> Result<MirrorProbeResult, String> {
+    state
+        .engine
+        .probe_mirrors(&url, mirror_urls, headers, proxy_override)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn test_doh_cmd(
+    state: State<'_, AppState>,
+    host: String,
+    provider: DohProvider,
+    custom_url: Option<String>,
+) -> Result<Vec<String>, String> {
+    state
+        .engine
+        .test_doh(&host, provider, custom_url)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn ai_list_providers_cmd(state: State<'_, AppState>) -> Result<Vec<AiProviderConfig>, String> {
+    state.engine.ai_list_providers().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn ai_save_provider_cmd(
+    state: State<'_, AppState>,
+    config: AiProviderConfig,
+) -> Result<AiProviderConfig, String> {
+    state.engine.ai_save_provider(config).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn ai_delete_provider_cmd(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.engine.ai_delete_provider(&id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn ai_test_provider_cmd(
+    state: State<'_, AppState>,
+    config: AiProviderConfig,
+) -> Result<AiConnectionTestResult, String> {
+    state.engine.ai_test_provider(config).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn ai_diagnose_task_cmd(
+    state: State<'_, AppState>,
+    task_id: String,
+    use_ai: bool,
+) -> Result<AiDiagnosisResult, String> {
+    state
+        .engine
+        .ai_diagnose_task(&task_id, use_ai)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn ai_apply_fix_cmd(
+    state: State<'_, AppState>,
+    task_id: String,
+    fix: AiSuggestedFix,
+) -> Result<DownloadTask, String> {
+    state
+        .engine
+        .ai_apply_fix(&task_id, fix)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn ai_parse_command_cmd(
+    state: State<'_, AppState>,
+    input: String,
+    execute: bool,
+    use_ai: bool,
+) -> Result<AiCommandAction, String> {
+    state
+        .engine
+        .ai_parse_command(&input, execute, use_ai)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn ai_clean_filename_cmd(
+    state: State<'_, AppState>,
+    filename: String,
+    url: Option<String>,
+    page_title: Option<String>,
+    use_ai: bool,
+) -> Result<CleanedFilenameResult, String> {
+    state
+        .engine
+        .ai_clean_filename(&filename, url.as_deref(), page_title.as_deref(), use_ai)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn model_hub_inspect_cmd(
+    state: State<'_, AppState>,
+    url_or_repo: String,
+    proxy_override: Option<String>,
+) -> Result<ModelHubInspectResult, String> {
+    state
+        .engine
+        .model_hub_inspect(&url_or_repo, proxy_override)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn model_hub_enqueue_cmd(
+    state: State<'_, AppState>,
+    req: ModelHubEnqueueRequest,
+) -> Result<Vec<DownloadTask>, String> {
+    state.engine.model_hub_enqueue(req).await.map_err(err_str)
 }

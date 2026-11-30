@@ -1,5 +1,22 @@
 # FluxGet 極流下載器 — 開發變更紀錄 (CHANGELOG)
 
+## [v0.7.0] - 2026-12-01（分流代理與 DoH ＋ 多鏡像協同加速 ＋ BYOK AI 網路醫生與 Ctrl+K 指令列 ＋ Model Hub 通道）
+
+### 核心引擎：分流代理與 DoH、多鏡像協同加速、BYOK AI 助理與 Model Hub (`crates/fluxget-core/`)
+- **#08 分流代理路由與 DoH 加密解析 (`network_routing.rs`, `probe.rs`)**：支援依任務覆寫（`proxyOverride`）或依網域 `ProxyRule` 自動切換 `direct` / `system` / `http` / `https` / `socks5` / `socks5h`（內建純 Tokio RFC 1928 本地 CONNECT 橋接，零額外外部依賴）與客戶端連線池快取；新增純 `reqwest` `DohResolver` 支援 Cloudflare `1.1.1.1`、Google `8.8.8.8` 與自訂 DoH 端點。
+- **#09 多鏡像協同下載與可選 HTTP/3 閘控 (`coordinator.rs`, `probe.rs`, `Cargo.toml`)**：支援多鏡像來源之大小與強 `ETag` 一致性校驗、分段輪詢竊取與慢速／失敗鏡像自動冷卻退避回主站續傳；`http3 = ["reqwest/http3"]` 預設關閉以確保 Windows 編譯相容性並回報 `http3Supported` 能力旗標。
+- **#14/#15 BYOK AI 網路醫生、安全指令解析與智慧檔名清洗 (`ai_assistant.rs`, `storage.rs`)**：新增 DPAPI 加密保護之 `ai_providers` 供應商保險箱（OpenAI / Gemini / Claude / Ollama / Custom）、請求前隱私脫敏器（遮蔽 Cookie / Authorization / Bearer / JWT / 敏感查詢參數）、嚴格白名單之結構化修復套用與 `Ctrl+K` 指令解析，以及無 Key 時的本機啟發式診斷與檔名清洗。
+- **#18 GitHub Releases 與 HuggingFace Model Hub (`model_hub.rs`, `bridge.rs`)**：自動解析 GitHub Releases（含 `SHA256SUMS.txt` / 摘要雜湊）與 HuggingFace 倉儲檔案樹（含 `lfs.oid` SHA-256 與量化標籤如 `Q4_K_M`），支援一鍵批次入列校驗與瀏覽器橋接路由，並將 `fluxget-core` 升版至 `0.7.0`。
+
+### Tauri IPC、Model Hub 瀏覽器接力與擴充升版 (`src-tauri/`, `crates/fluxget-daemon/`, `browser-extension/`)
+- **IPC 與可選 `http3` 閘控**：於 `src-tauri/src/{commands,lib}.rs` 註冊全部 12 項 v0.7.0 指令，新增可選 `http3` feature（預設關閉），並串接 `fluxget://model-hub?url=...` 與 `fluxget://model-hub-handoff` 主視窗喚醒接力。
+- **瀏覽器擴充功能與 Native Host**：支援 HuggingFace 倉儲與 GitHub Releases 頁面偵測，新增「🤖 送入 FluxGet Model Hub」懸浮選單、Popup 與右鍵選單，並將 `src-tauri`、`fluxget-daemon` 與 `browser-extension` 版號同步升版至 `0.7.0`。
+
+### 前端介面：分流代理、多鏡像、AI 智慧助理與 Model Hub (`src/`)
+- **#08/#09 代理路由、DoH、多鏡像與 HTTP/3 介面 (`DirectDownloadTab.tsx`, `NetworkConnectionsSection.tsx`)**：支援單任務 `proxyOverride`、多鏡像網址編輯與一致性探測、網域 `proxyRules` 管理、`Cloudflare` / `Google` / 自訂 DoH DNS 測試，以及依編譯能力顯示之 `preferHttp3` 開關。
+- **#14/#15 AI 網路醫生、智能檔名與 `Ctrl+K` 全域指令列 (`AiSettingsSection.tsx`, `AiDoctorModal.tsx`, `CommandPaletteModal.tsx`)**：支援 BYOK AI 供應商設定與隱私脫敏預覽、失敗任務一鍵診斷與修復建議套用、智慧檔名清洗預覽，以及 `Ctrl+K` / `Cmd+K` 自然語言指令列。
+- **#18 Model Hub 介面 (`ModelHubModal.tsx`, `TopHeader.tsx`, `AddTaskModal.tsx`)**：整合 HuggingFace 與 GitHub Releases 權重／版本資產清單、量化標籤與 SHA-256 預覽及一鍵批次入列，並將 `package.json` 與介面版號升至 `0.7.0`。
+
 ## [v0.6.0] - 2026-11-30（多帳號雲端總管 ＋ 跨雲無落地串流直傳 ＋ WinRT 互動通知與遊戲勿擾 ＋ 安全掃描與壓縮包預檢）
 
 ### 核心引擎強化：多帳號 Google Drive、跨雲串流、遊戲勿擾、安全掃描與壓縮包預檢 (`crates/fluxget-core/`)

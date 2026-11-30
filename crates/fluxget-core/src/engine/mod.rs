@@ -8,6 +8,12 @@ pub use task_lifecycle::{
     match_auto_route_rule_full, resolve_auto_upload_target, resolve_duplicate_filename_in_dir,
 };
 
+use crate::ai_assistant::{
+    clean_filename_with_ai, diagnose_task_with_ai, is_valid_fix_action,
+    parse_natural_command_with_ai, test_provider_connection, AiCommandAction,
+    AiConnectionTestResult, AiDiagnosisResult, AiProviderConfig, AiSuggestedFix,
+    CleanedFilenameResult,
+};
 use crate::archive_preview::{preview_local_archive, preview_remote_zip, ArchivePreviewResult};
 use crate::cloud_transfer::CloudTransferProgress;
 use crate::coordinator::{now_ms, CoordinatorDeps, ManagedTask};
@@ -17,14 +23,18 @@ use crate::gdrive::{
     list_gdrive_files_paged_for_account,
 };
 use crate::limiter::{HostPool, TokenBucketLimiter};
+use crate::model_hub::{inspect_model_hub, ModelHubEnqueueRequest, ModelHubInspectResult};
 use crate::models::{
-    AppUpdateInfo, AutoUploadTarget, BackupImportSummary, DiskSpaceInfo, EngineSettings,
-    MediaInstallProgress, MediaInterceptPayload, PlatformInfo, SiteProfile, TaskStatus,
-    TelemetrySnapshot, UpdateChannel, UpdateProgressSnapshot, UploadRecord, MAX_CONNECTIONS,
-    MIN_CONNECTIONS,
+    AddTaskRequest, AppUpdateInfo, AutoUploadTarget, BackupImportSummary, DiskSpaceInfo,
+    DownloadTask, EngineSettings, LogLevel, MediaInstallProgress, MediaInterceptPayload,
+    MirrorProbeResult, PlatformInfo, SiteProfile, TaskStatus, TaskTuningUpdate, TelemetrySnapshot,
+    UpdateChannel, UpdateProgressSnapshot, UploadRecord, MAX_CONNECTIONS, MIN_CONNECTIONS,
 };
+use crate::network_routing::{resolve_host_doh, DohProvider, ProxyClientPool};
 use crate::platform::{default_app_data_dir, detect_platform_info};
-use crate::probe::{build_http_client, build_http_client_with_tls};
+use crate::probe::{
+    build_http_client, build_http_client_with_tls, client_for_target, probe_mirrors_routed,
+};
 use crate::rclone::RcloneManager;
 use crate::remote_browse::{
     browse_local_or_smb_dir, build_cache_key, extract_extension, filter_and_sort_items,
@@ -62,6 +72,7 @@ pub struct DownloadEngine {
     pub(super) cloud_transfer_records: Arc<RwLock<Vec<CloudTransferProgress>>>,
     pub(super) cloud_transfer_cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
     pub(super) cloud_transfer_tx: broadcast::Sender<CloudTransferProgress>,
+    pub(super) model_hub_handoff_tx: broadcast::Sender<String>,
     pub(super) fullscreen_quiet_active: AtomicBool,
     pub(super) inspected_task_id: RwLock<Option<String>>,
     pub(super) bridge_port: u16,
@@ -98,6 +109,7 @@ impl DownloadEngine {
         let deps = Arc::new(CoordinatorDeps {
             client,
             insecure_client,
+            proxy_pool: Arc::new(ProxyClientPool::new()),
             storage,
             global_limiter,
             host_pool,
@@ -108,6 +120,7 @@ impl DownloadEngine {
         let (telemetry_tx, _) = broadcast::channel(32);
         let (media_intercept_tx, _) = broadcast::channel(16);
         let (cloud_transfer_tx, _) = broadcast::channel(32);
+        let (model_hub_handoff_tx, _) = broadcast::channel(16);
 
         let bt = BtManager::new(data_dir.clone(), bt_default_save_dir);
         let rclone = Arc::new(RcloneManager::new(data_dir.clone(), data_dir.join("bin")));
@@ -133,6 +146,7 @@ impl DownloadEngine {
             cloud_transfer_records: Arc::new(RwLock::new(Vec::new())),
             cloud_transfer_cancels: Arc::new(RwLock::new(HashMap::new())),
             cloud_transfer_tx,
+            model_hub_handoff_tx,
             fullscreen_quiet_active: AtomicBool::new(false),
             inspected_task_id: RwLock::new(None),
             bridge_port,
@@ -948,7 +962,18 @@ impl DownloadEngine {
                 }
             }
         }
-        preview_remote_zip(&self.deps.client, url, &hdrs).await
+        let settings_snap = self.get_settings();
+        let client = client_for_target(
+            &self.deps.proxy_pool,
+            &settings_snap,
+            url,
+            None,
+            false,
+            false,
+        )
+        .await
+        .unwrap_or_else(|_| self.deps.client.clone());
+        preview_remote_zip(&client, url, &hdrs).await
     }
 
     pub async fn preview_local_archive(
@@ -967,6 +992,390 @@ impl DownloadEngine {
         tokio::task::spawn_blocking(move || preview_local_archive(&resolved_path))
             .await
             .context("壓縮檔預覽背景工作異常")?
+    }
+
+    // ========================================================================
+    // #08 & #09: Mirror Probing & DoH Encrypted DNS
+    // ========================================================================
+
+    pub async fn probe_mirrors(
+        &self,
+        url: &str,
+        mirror_urls: Vec<String>,
+        headers: Option<HashMap<String, String>>,
+        proxy_override: Option<String>,
+    ) -> Result<MirrorProbeResult> {
+        let mut hdrs = headers.unwrap_or_default();
+        if let Ok(parsed) = url::Url::parse(url.trim()) {
+            if let Some(host) = parsed.host_str() {
+                if let Ok(profiles) = self.deps.storage.list_site_profiles() {
+                    if let Some(sp) = match_site_profile(&profiles, host) {
+                        apply_site_profile_to_headers(sp, &mut hdrs);
+                    }
+                }
+            }
+        }
+        let settings_snap = self.get_settings();
+        probe_mirrors_routed(
+            &self.deps.proxy_pool,
+            &settings_snap,
+            url,
+            &mirror_urls,
+            &hdrs,
+            proxy_override.as_deref(),
+        )
+        .await
+    }
+
+    pub async fn test_doh(
+        &self,
+        host: &str,
+        provider: DohProvider,
+        custom_url: Option<String>,
+    ) -> Result<Vec<String>> {
+        let sys_proxy = self.platform_info().system_proxy;
+        resolve_host_doh(
+            host,
+            provider,
+            custom_url.as_deref().unwrap_or(""),
+            sys_proxy.as_deref(),
+        )
+        .await
+    }
+
+    // ========================================================================
+    // #14 & #15: BYOK AI Network Doctor, Ctrl+K Command Bar & Filename Cleaner
+    // ========================================================================
+
+    pub fn ai_list_providers(&self) -> Result<Vec<AiProviderConfig>> {
+        self.deps.storage.list_ai_providers()
+    }
+
+    pub fn ai_save_provider(&self, config: AiProviderConfig) -> Result<AiProviderConfig> {
+        self.deps.storage.upsert_ai_provider(config)
+    }
+
+    pub fn ai_delete_provider(&self, id: &str) -> Result<()> {
+        self.deps.storage.delete_ai_provider(id)
+    }
+
+    pub async fn ai_test_provider(&self, mut config: AiProviderConfig) -> Result<AiConnectionTestResult> {
+        if config.api_key.trim().is_empty() && !config.id.trim().is_empty() {
+            if let Ok(list) = self.deps.storage.list_ai_providers() {
+                if let Some(existing) = list.into_iter().find(|p| p.id == config.id) {
+                    config.api_key = existing.api_key;
+                }
+            }
+        }
+        let settings_snap = self.get_settings();
+        Ok(test_provider_connection(&self.deps.proxy_pool, &settings_snap, &config).await)
+    }
+
+    pub async fn ai_diagnose_task(&self, task_id: &str, use_ai: bool) -> Result<AiDiagnosisResult> {
+        let task = self.find_task(task_id)?;
+        let model = task.meta.read().clone();
+        let logs: Vec<_> = task.logs.lock().iter().cloned().collect();
+        let provider = self.deps.storage.get_active_ai_provider().unwrap_or(None);
+        let settings_snap = self.get_settings();
+        Ok(diagnose_task_with_ai(
+            &self.deps.proxy_pool,
+            &settings_snap,
+            &model,
+            &logs,
+            provider.as_ref(),
+            use_ai,
+        )
+        .await)
+    }
+
+    pub async fn ai_apply_fix(&self, task_id: &str, fix: AiSuggestedFix) -> Result<DownloadTask> {
+        let action = fix.action.trim();
+        if !is_valid_fix_action(action) {
+            anyhow::bail!("拒絕執行未經允許的 AI 修復動作：{action}");
+        }
+        let task = self.find_task(task_id)?;
+        match action {
+            "set_max_connections" => {
+                let mc = fix.max_connections.unwrap_or(4).clamp(MIN_CONNECTIONS, MAX_CONNECTIONS);
+                let _ = self.update_task_tuning(
+                    task_id,
+                    TaskTuningUpdate {
+                        max_connections: Some(mc),
+                        force_max_connections: Some(true),
+                        speed_limit_bps: None,
+                    },
+                )?;
+                task.push_log(
+                    LogLevel::Info,
+                    "AI Doctor",
+                    format!("已套用修復：調整任務併發上限為 {mc} 線程"),
+                );
+                let _ = self.resume_task(task_id);
+            }
+            "enable_gradual_ramp_up" => {
+                let mut s = self.get_settings();
+                s.gradual_ramp_up = true;
+                self.update_settings(s)?;
+                task.push_log(
+                    LogLevel::Info,
+                    "AI Doctor",
+                    "已套用修復：啟用全域階梯式平滑升檔 (Gradual Ramp-Up)",
+                );
+                let _ = self.resume_task(task_id);
+            }
+            "set_proxy" => {
+                let proxy_val = fix
+                    .proxy_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                {
+                    let mut m = task.meta.write();
+                    m.proxy_override = proxy_val.clone();
+                }
+                let snap = task.meta.read().clone();
+                self.deps.storage.upsert_task_with_segments(&snap)?;
+                task.push_log(
+                    LogLevel::Info,
+                    "AI Doctor",
+                    format!(
+                        "已套用修復：設定任務專屬代理為 {}",
+                        proxy_val.as_deref().unwrap_or("auto")
+                    ),
+                );
+                let _ = self.resume_task(task_id);
+            }
+            "update_headers" => {
+                {
+                    let mut m = task.meta.write();
+                    for (k, v) in &fix.headers {
+                        if !k.trim().is_empty() && !v.trim().is_empty() {
+                            m.headers.insert(k.trim().to_string(), v.trim().to_string());
+                        }
+                    }
+                }
+                let snap = task.meta.read().clone();
+                self.deps.storage.upsert_task_with_segments(&snap)?;
+                task.push_log(
+                    LogLevel::Info,
+                    "AI Doctor",
+                    "已套用修復：更新請求 HTTP 標頭",
+                );
+                let _ = self.resume_task(task_id);
+            }
+            "enable_insecure_tls" => {
+                {
+                    let mut m = task.meta.write();
+                    m.headers
+                        .insert("X-FluxGet-Insecure-Tls".to_string(), "1".to_string());
+                }
+                let snap = task.meta.read().clone();
+                self.deps.storage.upsert_task_with_segments(&snap)?;
+                task.push_log(
+                    LogLevel::Info,
+                    "AI Doctor",
+                    "已套用修復：為此任務啟用寬鬆 TLS 憑證驗證",
+                );
+                let _ = self.resume_task(task_id);
+            }
+            "retry_task" => {
+                self.resume_task(task_id)?;
+            }
+            _ => anyhow::bail!("未知的 AI 修復動作：{action}"),
+        }
+
+        self.mark_dirty();
+        Ok(self.find_task(task_id)?.meta.read().clone())
+    }
+
+    pub async fn ai_parse_command(
+        &self,
+        input: &str,
+        execute: bool,
+        use_ai: bool,
+    ) -> Result<AiCommandAction> {
+        let provider = self.deps.storage.get_active_ai_provider().unwrap_or(None);
+        let settings_snap = self.get_settings();
+        let mut cmd = parse_natural_command_with_ai(
+            &self.deps.proxy_pool,
+            &settings_snap,
+            input,
+            provider.as_ref(),
+            use_ai,
+        )
+        .await;
+
+        if execute {
+            match cmd.action.as_str() {
+                "pause_all" => {
+                    self.pause_all()?;
+                    cmd.executed = true;
+                }
+                "resume_all" => {
+                    self.resume_all()?;
+                    cmd.executed = true;
+                }
+                "retry_failed" => {
+                    let ids: Vec<String> = self
+                        .tasks
+                        .read()
+                        .iter()
+                        .filter_map(|t| {
+                            let m = t.meta.read();
+                            if m.status == TaskStatus::Error || m.network_interrupted {
+                                Some(m.id.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    for id in ids {
+                        let _ = self.resume_task(&id);
+                    }
+                    cmd.executed = true;
+                }
+                "set_global_speed_limit" => {
+                    let bps = cmd.speed_limit_bps.unwrap_or(0);
+                    self.set_global_speed_limit(bps)?;
+                    cmd.executed = true;
+                }
+                "set_failed_max_connections" => {
+                    let mc = cmd
+                        .max_connections
+                        .unwrap_or(4)
+                        .clamp(MIN_CONNECTIONS, MAX_CONNECTIONS);
+                    let ids: Vec<String> = self
+                        .tasks
+                        .read()
+                        .iter()
+                        .filter_map(|t| {
+                            let m = t.meta.read();
+                            if m.status == TaskStatus::Error || m.network_interrupted {
+                                Some(m.id.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    for id in ids {
+                        let _ = self.update_task_tuning(
+                            &id,
+                            TaskTuningUpdate {
+                                max_connections: Some(mc),
+                                force_max_connections: Some(true),
+                                speed_limit_bps: None,
+                            },
+                        );
+                        let _ = self.resume_task(&id);
+                    }
+                    cmd.executed = true;
+                }
+                "add_task" => {
+                    if let Some(ref u) = cmd.url {
+                        let _ = self
+                            .add_task(AddTaskRequest {
+                                url: u.clone(),
+                                ..Default::default()
+                            })
+                            .await?;
+                        cmd.executed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(cmd)
+    }
+
+    pub async fn ai_clean_filename(
+        &self,
+        filename: &str,
+        url: Option<&str>,
+        page_title: Option<&str>,
+        use_ai: bool,
+    ) -> Result<CleanedFilenameResult> {
+        let provider = self.deps.storage.get_active_ai_provider().unwrap_or(None);
+        let settings_snap = self.get_settings();
+        Ok(clean_filename_with_ai(
+            &self.deps.proxy_pool,
+            &settings_snap,
+            filename,
+            url,
+            page_title,
+            provider.as_ref(),
+            use_ai,
+        )
+        .await)
+    }
+
+    // ========================================================================
+    // #18 GitHub Releases & HuggingFace Model Hub Channel
+    // ========================================================================
+
+    pub fn subscribe_model_hub_handoff(&self) -> broadcast::Receiver<String> {
+        self.model_hub_handoff_tx.subscribe()
+    }
+
+    pub fn notify_model_hub_handoff(&self, url: String) {
+        let _ = self.model_hub_handoff_tx.send(url);
+    }
+
+    pub async fn model_hub_inspect(
+        &self,
+        url_or_repo: &str,
+        proxy_override: Option<String>,
+    ) -> Result<ModelHubInspectResult> {
+        let settings_snap = self.get_settings();
+        inspect_model_hub(
+            &self.deps.proxy_pool,
+            &settings_snap,
+            url_or_repo,
+            proxy_override.as_deref(),
+        )
+        .await
+    }
+
+    pub async fn model_hub_enqueue(&self, req: ModelHubEnqueueRequest) -> Result<Vec<DownloadTask>> {
+        if req.items.is_empty() {
+            anyhow::bail!("請至少選擇一個要下載的模型權重或 Release 資產");
+        }
+        let mut created = Vec::with_capacity(req.items.len());
+        for item in req.items {
+            if item.download_url.trim().is_empty() {
+                continue;
+            }
+            let sha_opt = item
+                .sha256
+                .clone()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let task = self
+                .add_task(AddTaskRequest {
+                    url: item.download_url,
+                    filename: if item.name.trim().is_empty() {
+                        None
+                    } else {
+                        Some(item.name)
+                    },
+                    save_dir: req.save_dir.clone(),
+                    category: None,
+                    max_connections: req.max_connections,
+                    force_max_connections: false,
+                    speed_limit_bps: 0,
+                    headers: HashMap::new(),
+                    expected_sha256: sha_opt.clone(),
+                    expected_hash: sha_opt.map(|s| format!("sha256:{s}")),
+                    start_immediately: Some(req.start_immediately),
+                    auto_upload: None,
+                    proxy_override: req.proxy_override.clone(),
+                    mirror_urls: Vec::new(),
+                })
+                .await?;
+            created.push(task);
+        }
+        Ok(created)
     }
 
     pub fn shutdown(&self) {

@@ -5,11 +5,14 @@ use crate::disk::{
 use crate::limiter::{HostPool, TokenBucketLimiter};
 use crate::models::{
     compute_smart_connections, Category, DownloadTask, EngineSettings, LogLevel, ProbeRequest,
-    SegmentSnapshot, SegmentState, TaskDetailSnapshot, TaskStatus, TaskTuningUpdate,
+    ProbeResult, SegmentSnapshot, SegmentState, TaskDetailSnapshot, TaskStatus, TaskTuningUpdate,
     WorkerLogEntry, MAX_CONNECTIONS, MIN_CONNECTIONS,
 };
+use crate::network_routing::{ProxyClientPool, HTTP3_COMPILED};
 use crate::platform::{get_available_disk_space, sanitize_windows_filename};
-use crate::probe::{build_request_headers, probe_url};
+use crate::probe::{
+    build_request_headers, check_mirror_consistency, client_for_target, probe_url_routed,
+};
 use crate::storage::Storage;
 use anyhow::Result;
 use futures_util::StreamExt;
@@ -97,9 +100,119 @@ impl LiveSegment {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct MirrorEndpointState {
+    pub url: String,
+    pub final_url: String,
+    pub domain: String,
+    pub etag: Option<String>,
+    pub active_workers: usize,
+    pub consecutive_errors: u32,
+    pub disabled: bool,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct MirrorPoolState {
+    pub endpoints: Vec<MirrorEndpointState>,
+    pub rr_cursor: usize,
+}
+
+impl MirrorPoolState {
+    pub fn reset_with_primary(
+        &mut self,
+        url: String,
+        final_url: String,
+        domain: String,
+        etag: Option<String>,
+    ) {
+        self.endpoints.clear();
+        self.rr_cursor = 0;
+        self.endpoints.push(MirrorEndpointState {
+            url,
+            final_url,
+            domain,
+            etag,
+            active_workers: 0,
+            consecutive_errors: 0,
+            disabled: false,
+            is_primary: true,
+        });
+    }
+
+    pub fn add_mirror(&mut self, url: String, final_url: String, domain: String, etag: Option<String>) {
+        if self.endpoints.iter().any(|e| e.url == url || e.final_url == final_url) {
+            return;
+        }
+        self.endpoints.push(MirrorEndpointState {
+            url,
+            final_url,
+            domain,
+            etag,
+            active_workers: 0,
+            consecutive_errors: 0,
+            disabled: false,
+            is_primary: false,
+        });
+    }
+
+    /// Picks the healthy endpoint with fewest active workers (round-robin tie-breaker).
+    pub fn acquire_endpoint(&mut self) -> Option<MirrorEndpointState> {
+        if self.endpoints.is_empty() {
+            return None;
+        }
+        let len = self.endpoints.len();
+        let mut best_idx: Option<usize> = None;
+        let mut best_load = usize::MAX;
+        for step in 0..len {
+            let idx = (self.rr_cursor + step) % len;
+            let ep = &self.endpoints[idx];
+            if ep.disabled {
+                continue;
+            }
+            if ep.active_workers < best_load {
+                best_load = ep.active_workers;
+                best_idx = Some(idx);
+            }
+        }
+        let chosen = best_idx.or_else(|| self.endpoints.iter().position(|e| e.is_primary))?;
+        self.rr_cursor = (chosen + 1) % len;
+        self.endpoints[chosen].active_workers += 1;
+        Some(self.endpoints[chosen].clone())
+    }
+
+    pub fn release_endpoint(&mut self, url: &str) {
+        if let Some(ep) = self.endpoints.iter_mut().find(|e| e.url == url) {
+            ep.active_workers = ep.active_workers.saturating_sub(1);
+        }
+    }
+
+    pub fn mark_healthy(&mut self, url: &str) {
+        if let Some(ep) = self.endpoints.iter_mut().find(|e| e.url == url) {
+            ep.consecutive_errors = 0;
+        }
+    }
+
+    /// Marks an error on `url`; returns true if the mirror has now been disabled.
+    pub fn record_failure(&mut self, url: &str, force_disable: bool) -> bool {
+        if let Some(ep) = self.endpoints.iter_mut().find(|e| e.url == url) {
+            if ep.is_primary {
+                return false;
+            }
+            ep.consecutive_errors = ep.consecutive_errors.saturating_add(1);
+            if force_disable || ep.consecutive_errors >= 2 {
+                ep.disabled = true;
+                return true;
+            }
+        }
+        false
+    }
+}
+
 pub struct ManagedTask {
     pub meta: RwLock<DownloadTask>,
     pub segments: Mutex<Vec<Arc<LiveSegment>>>,
+    pub mirror_pool: Mutex<MirrorPoolState>,
     pub next_seg_id: AtomicU32,
     pub configured_max: AtomicU8,
     pub effective_max: AtomicU8,
@@ -149,6 +262,7 @@ impl ManagedTask {
         let instance = Arc::new(Self {
             meta: RwLock::new(task),
             segments: Mutex::new(live_segs),
+            mirror_pool: Mutex::new(MirrorPoolState::default()),
             next_seg_id: AtomicU32::new(max_id + 1),
             configured_max: AtomicU8::new(cfg_max),
             effective_max: AtomicU8::new(eff_max),
@@ -352,6 +466,7 @@ impl ManagedTask {
 pub struct CoordinatorDeps {
     pub client: reqwest::Client,
     pub insecure_client: reqwest::Client,
+    pub proxy_pool: Arc<ProxyClientPool>,
     pub storage: Arc<Storage>,
     pub global_limiter: Arc<TokenBucketLimiter>,
     pub host_pool: Arc<HostPool>,
@@ -513,9 +628,14 @@ async fn execute_task_inner(
             m.status = TaskStatus::Probing;
             m.error_message = None;
         }
-        let (url, headers) = {
+        let (url, headers, proxy_override, mirror_urls) = {
             let m = task.meta.read();
-            (m.url.clone(), m.headers.clone())
+            (
+                m.url.clone(),
+                m.headers.clone(),
+                m.proxy_override.clone(),
+                m.mirror_urls.clone(),
+            )
         };
         task.push_log(
             LogLevel::Info,
@@ -523,18 +643,16 @@ async fn execute_task_inner(
             format!("發送探測請求 GET Range: bytes=0-0 -> {url}"),
         );
 
-        let allow_insecure = headers
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("X-FluxGet-Insecure-Tls"));
-        let probe_client = if allow_insecure {
-            &deps.insecure_client
-        } else {
-            &deps.client
+        let settings_snap = deps.settings.read().clone();
+        let probe_req = ProbeRequest {
+            url,
+            headers: headers.clone(),
+            proxy_override: proxy_override.clone(),
+            mirror_urls: mirror_urls.clone(),
         };
-        let probe_req = ProbeRequest { url, headers };
         let probe_res = tokio::select! {
             _ = token.cancelled() => return Ok(Outcome::Cancelled),
-            r = probe_url(probe_client, &probe_req) => r?,
+            r = probe_url_routed(&deps.proxy_pool, &settings_snap, &probe_req) => r?,
         };
 
         let (smart_quota, auto_cat) = {
@@ -614,6 +732,99 @@ async fn execute_task_inner(
 
     if token.is_cancelled() {
         return Ok(Outcome::Cancelled);
+    }
+
+    // Initialize Multi-Mirror Pool (#09) and validate mirror consistency (Range 206, total_bytes, strong ETag)
+    {
+        let (p_url, p_final, p_domain, p_etag, p_headers, p_proxy, p_sup_range, p_total, mirrors) = {
+            let m = task.meta.read();
+            (
+                m.url.clone(),
+                if m.final_url.is_empty() {
+                    m.url.clone()
+                } else {
+                    m.final_url.clone()
+                },
+                m.domain.clone(),
+                m.etag.clone(),
+                m.headers.clone(),
+                m.proxy_override.clone(),
+                m.supports_range,
+                m.total_bytes,
+                m.mirror_urls.clone(),
+            )
+        };
+        {
+            let mut pool = task.mirror_pool.lock();
+            pool.reset_with_primary(p_url.clone(), p_final.clone(), p_domain.clone(), p_etag.clone());
+        }
+        if p_sup_range && p_total > 0 && !mirrors.is_empty() {
+            let primary_probe = ProbeResult {
+                url: p_url.clone(),
+                final_url: p_final.clone(),
+                domain: p_domain,
+                filename: String::new(),
+                total_bytes: Some(p_total),
+                supports_range: true,
+                status_code: 206,
+                mime_type: None,
+                etag: p_etag,
+                last_modified: None,
+                category: Category::Other,
+                recommended_connections: 1,
+            };
+            let settings_snap = deps.settings.read().clone();
+            for raw_mirror in mirrors {
+                let m_url = raw_mirror.trim().to_string();
+                if m_url.is_empty() || m_url == p_url || m_url == p_final {
+                    continue;
+                }
+                let m_req = ProbeRequest {
+                    url: m_url.clone(),
+                    headers: p_headers.clone(),
+                    proxy_override: p_proxy.clone(),
+                    mirror_urls: Vec::new(),
+                };
+                let probe_out = tokio::select! {
+                    _ = token.cancelled() => return Ok(Outcome::Cancelled),
+                    r = probe_url_routed(&deps.proxy_pool, &settings_snap, &m_req) => r,
+                };
+                match probe_out {
+                    Ok(m_res) => {
+                        let (ok, reason) = check_mirror_consistency(&primary_probe, &m_res);
+                        if ok {
+                            task.mirror_pool.lock().add_mirror(
+                                m_url,
+                                m_res.final_url,
+                                m_res.domain.clone(),
+                                m_res.etag,
+                            );
+                            task.push_log(
+                                LogLevel::Success,
+                                "MirrorPool",
+                                format!("🪞 鏡像站通過一致性驗證並加入協作下載：{}", m_res.domain),
+                            );
+                        } else {
+                            task.push_log(
+                                LogLevel::Warn,
+                                "MirrorPool",
+                                format!(
+                                    "⚠️ 鏡像站 {m_url} 驗證未通過，已自動略過：{}",
+                                    reason.unwrap_or_else(|| "不一致".to_string())
+                                ),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        task.push_log(
+                            LogLevel::Warn,
+                            "MirrorPool",
+                            format!("⚠️ 鏡像站 {m_url} 無法連線，已自動略過：{e:#}"),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // Step 2: Open / Pre-allocate `.fluxpart` sparse file
@@ -1185,6 +1396,35 @@ fn spawn_segment_worker(
     });
 }
 
+struct MirrorLease {
+    task: Arc<ManagedTask>,
+    url: String,
+    final_url: String,
+    domain: String,
+    etag: Option<String>,
+    is_primary: bool,
+}
+
+impl MirrorLease {
+    fn acquire(task: Arc<ManagedTask>) -> Option<Self> {
+        let ep = task.mirror_pool.lock().acquire_endpoint()?;
+        Some(Self {
+            task,
+            url: ep.url,
+            final_url: ep.final_url,
+            domain: ep.domain,
+            etag: ep.etag,
+            is_primary: ep.is_primary,
+        })
+    }
+}
+
+impl Drop for MirrorLease {
+    fn drop(&mut self) {
+        self.task.mirror_pool.lock().release_endpoint(&self.url);
+    }
+}
+
 async fn run_segment_worker(
     task: Arc<ManagedTask>,
     seg: Arc<LiveSegment>,
@@ -1193,7 +1433,7 @@ async fn run_segment_worker(
     task_token: CancellationToken,
     seg_token: CancellationToken,
 ) -> Result<()> {
-    let (url, domain, supports_range, etag, custom_headers) = {
+    let (fallback_url, fallback_domain, supports_range, fallback_etag, custom_headers, proxy_override) = {
         let m = task.meta.read();
         (
             m.final_url.clone(),
@@ -1201,34 +1441,17 @@ async fn run_segment_worker(
             m.supports_range,
             m.etag.clone(),
             m.headers.clone(),
+            m.proxy_override.clone(),
         )
-    };
-
-    // Respect per-domain connection cap (HostPool)
-    seg.set_state(SegmentState::Connecting, "等待網域連線配額");
-    let _host_permit = tokio::select! {
-        _ = seg_token.cancelled() => {
-            if !task_token.is_cancelled() && seg.ejected.load(Ordering::Acquire) {
-                seg.retries.store(0, Ordering::Release);
-                seg.ejected.store(false, Ordering::Release);
-                seg.set_state(SegmentState::Idle, "慢速尾段已讓渡給競速連線");
-            } else {
-                seg.set_state(SegmentState::Idle, "已暫停");
-            }
-            return Ok(());
-        }
-        permit = deps.host_pool.acquire(&domain) => permit,
     };
 
     let base_headers = build_request_headers(&custom_headers);
     let allow_insecure = custom_headers
         .keys()
         .any(|k| k.eq_ignore_ascii_case("X-FluxGet-Insecure-Tls"));
-    let http_client = if allow_insecure {
-        &deps.insecure_client
-    } else {
-        &deps.client
-    };
+
+    let mut lease = MirrorLease::acquire(task.clone());
+    let mut h3_fallback = false;
 
     loop {
         if seg_token.is_cancelled() {
@@ -1249,15 +1472,76 @@ async fn run_segment_worker(
             return Ok(());
         }
 
-        seg.set_state(SegmentState::Connecting, "TLS / HTTP 交握中");
+        let (ep_url_key, req_url, ep_domain, ep_etag, is_primary) = match lease.as_ref() {
+            Some(l) => (
+                l.url.clone(),
+                l.final_url.clone(),
+                l.domain.clone(),
+                l.etag.clone(),
+                l.is_primary,
+            ),
+            None => (
+                fallback_url.clone(),
+                fallback_url.clone(),
+                fallback_domain.clone(),
+                fallback_etag.clone(),
+                true,
+            ),
+        };
 
-        let mut req_builder = http_client.get(&url).headers(base_headers.clone());
+        // Respect per-domain connection cap (HostPool) per active mirror/primary host
+        seg.set_state(SegmentState::Connecting, "等待網域連線配額");
+        let _host_permit = tokio::select! {
+            _ = seg_token.cancelled() => {
+                if !task_token.is_cancelled() && seg.ejected.load(Ordering::Acquire) {
+                    seg.retries.store(0, Ordering::Release);
+                    seg.ejected.store(false, Ordering::Release);
+                    seg.set_state(SegmentState::Idle, "慢速尾段已讓渡給競速連線");
+                } else {
+                    seg.set_state(SegmentState::Idle, "已暫停");
+                }
+                return Ok(());
+            }
+            permit = deps.host_pool.acquire(&ep_domain) => permit,
+        };
+
+        let settings_snap = deps.settings.read().clone();
+        let http_client = match client_for_target(
+            &deps.proxy_pool,
+            &settings_snap,
+            &req_url,
+            proxy_override.as_deref(),
+            allow_insecure,
+            h3_fallback,
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(_) => {
+                if allow_insecure {
+                    deps.insecure_client.clone()
+                } else {
+                    deps.client.clone()
+                }
+            }
+        };
+
+        seg.set_state(
+            SegmentState::Connecting,
+            if is_primary {
+                "TLS / HTTP 交握中".to_string()
+            } else {
+                format!("鏡像 ({ep_domain}) 交握中")
+            },
+        );
+
+        let mut req_builder = http_client.get(&req_url).headers(base_headers.clone());
         if supports_range && target_end > start_cur {
             let inclusive_end = target_end - 1;
             req_builder = req_builder.header(RANGE, format!("bytes={start_cur}-{inclusive_end}"));
             // Send strong ETag in If-Range when resuming non-zero offsets
             if start_cur > 0 {
-                if let Some(ref tag) = etag {
+                if let Some(ref tag) = ep_etag {
                     if !tag.starts_with("W/") {
                         req_builder = req_builder.header(IF_RANGE, tag.as_str());
                     }
@@ -1282,6 +1566,24 @@ async fn run_segment_worker(
         let resp = match send_res {
             Ok(r) => r,
             Err(net_err) => {
+                if HTTP3_COMPILED && settings_snap.prefer_http3 && !h3_fallback {
+                    h3_fallback = true;
+                    continue;
+                }
+                if !is_primary {
+                    let disabled = task.mirror_pool.lock().record_failure(&ep_url_key, false);
+                    task.push_log(
+                        LogLevel::Warn,
+                        format!("Worker #{}", seg.id),
+                        format!(
+                            "🪞 鏡像 {ep_domain} 連線中斷（{net_err}），切換下一來源繼續下載{}",
+                            if disabled { "（已停用該鏡像）" } else { "" }
+                        ),
+                    );
+                    drop(lease.take());
+                    lease = MirrorLease::acquire(task.clone());
+                    continue;
+                }
                 handle_worker_retry(
                     &task,
                     &seg,
@@ -1298,6 +1600,21 @@ async fn run_segment_worker(
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS
             || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
         {
+            if !is_primary {
+                let disabled = task.mirror_pool.lock().record_failure(&ep_url_key, false);
+                task.push_log(
+                    LogLevel::Warn,
+                    format!("Worker #{}", seg.id),
+                    format!(
+                        "🪞 鏡像 {ep_domain} 回應限流 HTTP {}，切換回穩定來源{}",
+                        status.as_u16(),
+                        if disabled { "（已冷卻停用）" } else { "" }
+                    ),
+                );
+                drop(lease.take());
+                lease = MirrorLease::acquire(task.clone());
+                continue;
+            }
             task.trigger_anti_ban(status.as_u16(), seg.id);
             // If current active workers exceed the newly downgraded limit, yield this segment cleanly back to Idle
             let active = task.active_workers.load(Ordering::Acquire);
@@ -1318,6 +1635,23 @@ async fn run_segment_worker(
         }
 
         if !status.is_success() {
+            if !is_primary {
+                let force_disable = status.is_client_error();
+                task.mirror_pool
+                    .lock()
+                    .record_failure(&ep_url_key, force_disable);
+                task.push_log(
+                    LogLevel::Warn,
+                    format!("Worker #{}", seg.id),
+                    format!(
+                        "🪞 鏡像 {ep_domain} 回應錯誤 HTTP {}，切換回主來源續傳 (偏移 {start_cur})",
+                        status.as_u16()
+                    ),
+                );
+                drop(lease.take());
+                lease = MirrorLease::acquire(task.clone());
+                continue;
+            }
             if status.is_server_error() {
                 handle_worker_retry(
                     &task,
@@ -1335,13 +1669,32 @@ async fn run_segment_worker(
 
         // Safety check: if we requested a non-zero byte offset, server MUST return 206 Partial Content
         if supports_range && start_cur > 0 && status != reqwest::StatusCode::PARTIAL_CONTENT {
+            if !is_primary {
+                task.mirror_pool.lock().record_failure(&ep_url_key, true);
+                task.push_log(
+                    LogLevel::Warn,
+                    format!("Worker #{}", seg.id),
+                    format!("🪞 鏡像 {ep_domain} 未正確回傳 206 Partial Content，已停用並切換來源"),
+                );
+                drop(lease.take());
+                lease = MirrorLease::acquire(task.clone());
+                continue;
+            }
             seg.set_state(SegmentState::Error, "伺服器拒絕分段續傳 (回傳 200)");
             anyhow::bail!(
                 "遠端檔案已變更或不支援非零偏移續傳 (請求偏移 {start_cur} 卻收到 HTTP 200)"
             );
         }
 
-        seg.set_state(SegmentState::Downloading, "高速接收資料中");
+        task.mirror_pool.lock().mark_healthy(&ep_url_key);
+        seg.set_state(
+            SegmentState::Downloading,
+            if is_primary {
+                "高速接收資料中".to_string()
+            } else {
+                format!("鏡像 ({ep_domain}) 高速接收中")
+            },
+        );
         let mut writer = BufferedSegmentWriter::new(disk.clone(), start_cur);
         let mut stream = resp.bytes_stream();
         let mut stream_err: Option<String> = None;
@@ -1419,6 +1772,12 @@ async fn run_segment_worker(
         writer.flush().await?;
 
         if let Some(err_msg) = stream_err {
+            if !is_primary {
+                task.mirror_pool.lock().record_failure(&ep_url_key, false);
+                drop(lease.take());
+                lease = MirrorLease::acquire(task.clone());
+                continue;
+            }
             handle_worker_retry(&task, &seg, &seg_token, err_msg, false).await?;
             continue;
         }
@@ -1529,6 +1888,8 @@ mod tests {
             defender_scan_status: None,
             defender_scan_note: None,
             motw_applied: None,
+            proxy_override: None,
+            mirror_urls: Vec::new(),
         };
         let task = ManagedTask::from_model(model);
         let seg1_end = 50 * 1024 * 1024;
@@ -1584,5 +1945,63 @@ mod tests {
         let task = make_dummy_task(20 * 1024, 20 * 1024 * 1024, 4 * 1024 * 1024);
         assert!(evaluate_slow_tail_ejection(&task, 5000).is_empty());
         assert!(evaluate_slow_tail_ejection(&task, 9000).is_empty());
+    }
+
+    #[test]
+    fn test_mirror_consistency_and_fallback_pool() {
+        let primary = ProbeResult {
+            url: "https://primary.example.com/model.gguf".to_string(),
+            final_url: "https://primary.example.com/model.gguf".to_string(),
+            domain: "primary.example.com".to_string(),
+            filename: "model.gguf".to_string(),
+            total_bytes: Some(1024 * 1024),
+            supports_range: true,
+            status_code: 206,
+            mime_type: None,
+            etag: Some("\"abc123\"".to_string()),
+            last_modified: None,
+            category: Category::Other,
+            recommended_connections: 4,
+        };
+
+        let mut matching_mirror = primary.clone();
+        matching_mirror.url = "https://mirror.example.com/model.gguf".to_string();
+        matching_mirror.final_url = matching_mirror.url.clone();
+        matching_mirror.domain = "mirror.example.com".to_string();
+        assert!(check_mirror_consistency(&primary, &matching_mirror).0);
+
+        let mut bad_etag = matching_mirror.clone();
+        bad_etag.etag = Some("\"different\"".to_string());
+        assert!(!check_mirror_consistency(&primary, &bad_etag).0);
+
+        let mut bad_size = matching_mirror.clone();
+        bad_size.total_bytes = Some(999);
+        assert!(!check_mirror_consistency(&primary, &bad_size).0);
+
+        let mut pool = MirrorPoolState::default();
+        pool.reset_with_primary(
+            primary.url.clone(),
+            primary.final_url.clone(),
+            primary.domain.clone(),
+            primary.etag.clone(),
+        );
+        pool.add_mirror(
+            matching_mirror.url.clone(),
+            matching_mirror.final_url.clone(),
+            matching_mirror.domain.clone(),
+            matching_mirror.etag.clone(),
+        );
+
+        let ep1 = pool.acquire_endpoint().unwrap();
+        let ep2 = pool.acquire_endpoint().unwrap();
+        assert_ne!(ep1.domain, ep2.domain);
+        pool.release_endpoint(&ep1.url);
+        pool.release_endpoint(&ep2.url);
+
+        // Two failures on mirror disable it and keep primary available
+        assert!(!pool.record_failure(&matching_mirror.url, false));
+        assert!(pool.record_failure(&matching_mirror.url, false));
+        let ep3 = pool.acquire_endpoint().unwrap();
+        assert!(ep3.is_primary);
     }
 }

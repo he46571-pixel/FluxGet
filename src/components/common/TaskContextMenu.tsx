@@ -13,6 +13,7 @@ import {
   Play,
   ShieldAlert,
   ShieldCheck,
+  Stethoscope,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ export const TaskContextMenu: React.FC = () => {
   const setGoogleDriveOpen = useDownloadStore((s) => s.setGoogleDriveOpen);
   const openArchivePreview = useDownloadStore((s) => s.openArchivePreview);
   const scanTaskDefender = useDownloadStore((s) => s.scanTaskDefender);
+  const openAiDoctor = useDownloadStore((s) => s.openAiDoctor);
 
   useEffect(() => {
     if (!menu) return;
@@ -262,6 +264,19 @@ export const TaskContextMenu: React.FC = () => {
           }}
         >
           <Activity size={14} /> 開啟獨立線程監控器
+        </button>
+      )}
+
+      {!isBt && task.status === 'error' && (
+        <button
+          type="button"
+          className="context-menu-item"
+          onClick={() => {
+            closeContextMenu();
+            openAiDoctor(task.id);
+          }}
+        >
+          <Stethoscope size={14} /> AI 網路醫生診斷與修復...
         </button>
       )}
 

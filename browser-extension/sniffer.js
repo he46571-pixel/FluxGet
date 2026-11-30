@@ -25,6 +25,32 @@
     return VIDEO_PLATFORM_HOSTS.some((d) => h === d || h.endsWith(`.${d}`));
   }
 
+  function isModelHubPage(rawUrl = location.href) {
+    try {
+      const u = new URL(rawUrl);
+      const host = u.hostname.toLowerCase();
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (host === 'huggingface.co' || host === 'hf.co') {
+        const reserved = new Set([
+          'models', 'datasets', 'spaces', 'docs', 'pricing', 'login',
+          'join', 'settings', 'organizations', 'enterprise', 'blog', 'papers',
+        ]);
+        if (parts[0] === 'datasets' && parts.length >= 3) {
+          return { provider: 'huggingface', label: 'HuggingFace 資料集', url: rawUrl };
+        }
+        if (parts.length >= 2 && !reserved.has(parts[0].toLowerCase())) {
+          return { provider: 'huggingface', label: 'HuggingFace 模型庫', url: rawUrl };
+        }
+      }
+      if (host === 'github.com' && parts.length >= 3 && parts[2].toLowerCase() === 'releases') {
+        return { provider: 'github', label: 'GitHub Releases', url: rawUrl };
+      }
+    } catch {
+      // ignore invalid url
+    }
+    return null;
+  }
+
   function formatBytes(bytes) {
     if (!bytes || bytes <= 0) return '串流大小未知';
     const units = ['B', 'KB', 'MB', 'GB'];
@@ -61,12 +87,13 @@
 
   function evaluateVideoTarget(enabled, muted) {
     if (!enabled || muted || document.fullscreenElement) {
-      return { visible: false, best: null, onPlatform: false };
+      return { visible: false, best: null, onPlatform: false, modelHub: null };
     }
     const best = findLargestVideo();
     const onPlatform = isPlatformHost(location.hostname);
-    if (!best && !onPlatform) {
-      return { visible: false, best: null, onPlatform: false };
+    const modelHub = isModelHubPage(location.href);
+    if (!best && !onPlatform && !modelHub) {
+      return { visible: false, best: null, onPlatform: false, modelHub: null };
     }
     if (best) {
       const top = Math.max(10, Math.min(window.innerHeight - 60, best.rect.top + 12));
@@ -75,6 +102,7 @@
         visible: true,
         best,
         onPlatform,
+        modelHub,
         videoEl: best.el,
         top,
         right,
@@ -84,6 +112,7 @@
       visible: true,
       best: null,
       onPlatform,
+      modelHub,
       videoEl: null,
       top: 72,
       right: 20,
@@ -188,6 +217,17 @@
     );
   }
 
+  function dispatchModelHubHandoff(url = location.href, title = document.title) {
+    return sendRuntimeMessage(
+      {
+        type: 'DISPATCH_MODEL_HUB_HANDOFF',
+        url,
+        title,
+      },
+      { ok: false },
+    );
+  }
+
   function muteCurrentHost(hostname = location.hostname) {
     return new Promise((resolve) => {
       chrome.storage.local.get(['mutedHosts'], (cfg) => {
@@ -203,6 +243,7 @@
   globalThis.__FluxGetSniffer = {
     VIDEO_PLATFORM_HOSTS,
     isPlatformHost,
+    isModelHubPage,
     formatBytes,
     findLargestVideo,
     evaluateVideoTarget,
@@ -214,6 +255,7 @@
     dispatchMediaPicker,
     dispatchMediaDirect,
     dispatchDirectFile,
+    dispatchModelHubHandoff,
     muteCurrentHost,
   };
 })();

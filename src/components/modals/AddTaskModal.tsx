@@ -63,6 +63,8 @@ export const AddTaskModal: React.FC = () => {
   const [userAgent, setUserAgent] = useState('');
   const [extraHeaders, setExtraHeaders] = useState<Record<string, string>>({});
   const [expectedSha256, setExpectedSha256] = useState('');
+  const [proxyOverride, setProxyOverride] = useState('');
+  const [mirrorUrlsText, setMirrorUrlsText] = useState('');
   const [startImmediately, setStartImmediately] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -181,6 +183,8 @@ export const AddTaskModal: React.FC = () => {
     setExtraHeaders(initExtra);
 
     setExpectedSha256('');
+    setProxyOverride('');
+    setMirrorUrlsText('');
     setStartImmediately(true);
     setProbeInfo(null);
     setProbeError(null);
@@ -237,7 +241,11 @@ export const AddTaskModal: React.FC = () => {
       }
       try {
         const headers = buildRequestHeaders({ cookie, referer, userAgent, extraHeaders });
-        const res = await fluxClient.probeUrl({ url: trimmed, headers });
+        const res = await fluxClient.probeUrl({
+          url: trimmed,
+          headers,
+          proxyOverride: proxyOverride.trim() || undefined,
+        });
         if (cancelled) return;
         setProbeInfo(res);
         setFilename((prev) => (prev.trim() === '' ? res.filename : prev));
@@ -270,7 +278,7 @@ export const AddTaskModal: React.FC = () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [url, cookie, referer, userAgent, extraHeaders, open, tab]);
+  }, [url, cookie, referer, userAgent, extraHeaders, proxyOverride, open, tab]);
 
   const handleProbeMedia = async (targetUrl?: string) => {
     const u = (targetUrl ?? mediaUrl).trim();
@@ -501,6 +509,11 @@ export const AddTaskModal: React.FC = () => {
           return;
         }
         const trimmedHash = expectedSha256.trim();
+        const mirrorUrls = mirrorUrlsText
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter((s) => s.startsWith('http://') || s.startsWith('https://'));
+
         await addTask({
           url: url.trim(),
           filename: filename.trim() || undefined,
@@ -513,6 +526,8 @@ export const AddTaskModal: React.FC = () => {
           expectedSha256:
             trimmedHash && /^[0-9a-fA-F]{64}$/.test(trimmedHash) ? trimmedHash : undefined,
           expectedHash: trimmedHash || undefined,
+          proxyOverride: proxyOverride.trim() || undefined,
+          mirrorUrls: mirrorUrls.length > 0 ? mirrorUrls : undefined,
           startImmediately,
           autoUpload,
         });
@@ -732,6 +747,24 @@ export const AddTaskModal: React.FC = () => {
                     🎬 切換影音解析
                   </button>
                 )}
+                {tab === 'direct' &&
+                  /(^https?:\/\/)?(huggingface\.co\/|github\.com\/[^/]+\/[^/]+\/releases)/i.test(
+                    url.trim(),
+                  ) && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ height: '26px', fontSize: '11.5px', flexShrink: 0 }}
+                      onClick={() => {
+                        const target = url.trim();
+                        const st = useDownloadStore.getState();
+                        st.closeAddModal();
+                        st.openModelHub(target);
+                      }}
+                    >
+                      🤖 Model Hub 權重檢視
+                    </button>
+                  )}
               </div>
             )}
 
@@ -808,6 +841,10 @@ export const AddTaskModal: React.FC = () => {
                 setExtraHeaders={setExtraHeaders}
                 expectedSha256={expectedSha256}
                 setExpectedSha256={setExpectedSha256}
+                proxyOverride={proxyOverride}
+                setProxyOverride={setProxyOverride}
+                mirrorUrlsText={mirrorUrlsText}
+                setMirrorUrlsText={setMirrorUrlsText}
                 startImmediately={startImmediately}
                 setStartImmediately={setStartImmediately}
                 showAdvanced={showAdvanced}

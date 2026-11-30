@@ -1,4 +1,5 @@
 use crate::engine::DownloadEngine;
+use crate::model_hub::ModelHubEnqueueRequest;
 use crate::models::{
     AddTaskRequest, EngineSettings, MediaInterceptPayload, MediaTaskRequest, ProbeRequest,
     TaskTuningUpdate, UpdateTaskUrlRequest,
@@ -52,6 +53,20 @@ struct WsClientCommand {
     inspect_task_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelHubInspectBody {
+    url: String,
+    #[serde(default)]
+    proxy_override: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelHubHandoffBody {
+    url: String,
+}
+
 #[derive(Serialize)]
 struct ErrorReply {
     error: String,
@@ -98,6 +113,9 @@ pub fn build_bridge_router(engine: Arc<DownloadEngine>) -> Router {
         .route("/api/v1/media/probe", post(handle_probe_media))
         .route("/api/v1/media/tasks", post(handle_add_media_task))
         .route("/api/v1/media/intercept", post(handle_media_intercept))
+        .route("/api/v1/model-hub/inspect", post(handle_model_hub_inspect))
+        .route("/api/v1/model-hub/enqueue", post(handle_model_hub_enqueue))
+        .route("/api/v1/model-hub/handoff", post(handle_model_hub_handoff))
         .route(
             "/api/v1/settings",
             get(handle_get_settings).put(handle_update_settings),
@@ -339,6 +357,38 @@ async fn handle_set_speed_limit(
         .set_global_speed_limit(body.speed_limit_bps)
         .map_err(json_err)?;
     Ok(Json(saved))
+}
+
+async fn handle_model_hub_inspect(
+    State(st): State<BridgeState>,
+    Json(body): Json<ModelHubInspectBody>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorReply>)> {
+    let res = st
+        .engine
+        .model_hub_inspect(&body.url, body.proxy_override)
+        .await
+        .map_err(json_err)?;
+    Ok(Json(res))
+}
+
+async fn handle_model_hub_enqueue(
+    State(st): State<BridgeState>,
+    Json(req): Json<ModelHubEnqueueRequest>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorReply>)> {
+    let tasks = st
+        .engine
+        .model_hub_enqueue(req)
+        .await
+        .map_err(json_err)?;
+    Ok((StatusCode::CREATED, Json(tasks)))
+}
+
+async fn handle_model_hub_handoff(
+    State(st): State<BridgeState>,
+    Json(body): Json<ModelHubHandoffBody>,
+) -> impl IntoResponse {
+    st.engine.notify_model_hub_handoff(body.url);
+    (StatusCode::ACCEPTED, Json(serde_json::json!({ "ok": true })))
 }
 
 async fn handle_ws_upgrade(

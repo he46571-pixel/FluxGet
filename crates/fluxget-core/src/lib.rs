@@ -1,3 +1,4 @@
+pub mod ai_assistant;
 pub mod archive_preview;
 pub mod automation;
 pub mod bridge;
@@ -10,7 +11,9 @@ pub mod gdrive;
 pub mod grabber;
 pub mod limiter;
 pub mod media;
+pub mod model_hub;
 pub mod models;
+pub mod network_routing;
 pub mod platform;
 pub mod probe;
 pub mod rclone;
@@ -19,6 +22,10 @@ pub mod storage;
 pub mod torrent;
 pub mod webdav;
 
+pub use ai_assistant::{
+    AiCommandAction, AiConnectionTestResult, AiDiagnosisResult, AiProviderConfig, AiProviderKind,
+    AiSuggestedFix, CleanedFilenameResult,
+};
 pub use archive_preview::{
     analyze_archive_security, preview_local_archive, preview_remote_zip, ArchiveEntryItem,
     ArchivePreviewResult, ArchiveSecuritySeverity, ArchiveSecurityWarning,
@@ -34,7 +41,9 @@ pub use engine::{DownloadEngine, APP_VERSION};
 pub use gdrive::{GdriveExpandedFile, GdriveFileItem, GdriveFolderExpandResult, GdriveStatus};
 pub use grabber::{GrabbedLinkItem, SiteGrabResult};
 pub use media::{is_media_platform_url, normalize_media_url};
+pub use model_hub::{ModelHubEnqueueRequest, ModelHubFileItem, ModelHubInspectResult};
 pub use models::*;
+pub use network_routing::{DohProvider, ProxyRule, HTTP3_COMPILED};
 pub use platform::{is_fullscreen_or_game_active, DefenderScanOutcome, WakeLockGuard};
 pub use rclone::{RcloneDriveStatus, RcloneManager};
 pub use remote_browse::{
@@ -134,6 +143,7 @@ mod tests {
                 expected_hash: None,
                 start_immediately: Some(true),
                 auto_upload: None,
+                ..Default::default()
             })
             .await?;
 
@@ -407,6 +417,7 @@ mod tests {
                 expected_hash: None,
                 start_immediately: Some(false),
                 auto_upload: None,
+                ..Default::default()
             })
             .await?;
 
@@ -541,6 +552,7 @@ mod tests {
                     delete_local_after_upload: true,
                     ..Default::default()
                 }),
+                ..Default::default()
             })
             .await?;
         assert_eq!(task_ok.auto_upload_status.as_deref(), Some("pending"));
@@ -586,6 +598,7 @@ mod tests {
                     delete_local_after_upload: true,
                     ..Default::default()
                 }),
+                ..Default::default()
             })
             .await?;
         engine.test_run_auto_upload_for_task(&task_fail.id, &src_fail).await;

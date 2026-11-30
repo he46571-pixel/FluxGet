@@ -6,15 +6,24 @@ import {
   ChevronDown,
   ChevronUp,
   FolderOpen,
+  GitBranch,
+  Globe,
   Loader2,
   ShieldAlert,
   Sparkles,
   Terminal,
   Trash2,
+  Wand2,
   Zap,
 } from 'lucide-react';
 import { fluxClient, isMediaPlatformUrl, isTauriRuntime } from '../../../ipc/client';
-import type { Category, GdriveFolderExpandResult, ProbeResult } from '../../../ipc/types';
+import type {
+  Category,
+  CleanedFilenameResult,
+  GdriveFolderExpandResult,
+  MirrorProbeResult,
+  ProbeResult,
+} from '../../../ipc/types';
 import { useDownloadStore } from '../../../stores/useDownloadStore';
 import { categoryLabel, formatBytes } from '../../../utils/format';
 import { AutoUploadSelector } from './AutoUploadSelector';
@@ -50,6 +59,10 @@ interface DirectDownloadTabProps {
   setExtraHeaders: (val: Record<string, string>) => void;
   expectedSha256: string;
   setExpectedSha256: (val: string) => void;
+  proxyOverride: string;
+  setProxyOverride: (val: string) => void;
+  mirrorUrlsText: string;
+  setMirrorUrlsText: (val: string) => void;
   startImmediately: boolean;
   setStartImmediately: (val: boolean) => void;
   showAdvanced: boolean;
@@ -96,6 +109,10 @@ export const DirectDownloadTab: React.FC<DirectDownloadTabProps> = ({
   setExtraHeaders,
   expectedSha256,
   setExpectedSha256,
+  proxyOverride,
+  setProxyOverride,
+  mirrorUrlsText,
+  setMirrorUrlsText,
   startImmediately,
   setStartImmediately,
   showAdvanced,
@@ -128,6 +145,60 @@ export const DirectDownloadTab: React.FC<DirectDownloadTabProps> = ({
   const [parsedCommandHint, setParsedCommandHint] = useState<string | null>(null);
   const [newHeaderKey, setNewHeaderKey] = useState('');
   const [newHeaderVal, setNewHeaderVal] = useState('');
+  const [cleaningFilename, setCleaningFilename] = useState(false);
+  const [cleanResult, setCleanResult] = useState<CleanedFilenameResult | null>(null);
+  const [cleanError, setCleanError] = useState<string | null>(null);
+  const [probingMirrors, setProbingMirrors] = useState(false);
+  const [mirrorProbeResult, setMirrorProbeResult] = useState<MirrorProbeResult | null>(null);
+  const [mirrorProbeError, setMirrorProbeError] = useState<string | null>(null);
+
+  const handleCleanFilename = async () => {
+    const rawName = (filename.trim() || probeInfo?.filename || '').trim();
+    if (!rawName && !trimmedUrl) return;
+    setCleaningFilename(true);
+    setCleanError(null);
+    try {
+      const targetName =
+        rawName || trimmedUrl.split('/').pop()?.split('?')[0] || 'download.bin';
+      const res = await fluxClient.aiCleanFilename(targetName, trimmedUrl || undefined, undefined, true);
+      setCleanResult(res);
+    } catch (err) {
+      setCleanError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCleaningFilename(false);
+    }
+  };
+
+  const handleProbeMirrors = async () => {
+    if (!trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://')) {
+      setMirrorProbeError('請先輸入有效的 http/https 主下載連結');
+      return;
+    }
+    const mirrors = mirrorUrlsText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.startsWith('http://') || s.startsWith('https://'));
+    if (mirrors.length === 0) {
+      setMirrorProbeError('請至少輸入一個有效的 http/https 備援鏡像 URL');
+      return;
+    }
+    setProbingMirrors(true);
+    setMirrorProbeError(null);
+    try {
+      const headers = buildRequestHeaders({ cookie, referer, userAgent, extraHeaders });
+      const res = await fluxClient.probeMirrors(
+        trimmedUrl,
+        mirrors,
+        headers,
+        proxyOverride.trim() || undefined,
+      );
+      setMirrorProbeResult(res);
+    } catch (err) {
+      setMirrorProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProbingMirrors(false);
+    }
+  };
 
   const applyParsedCommand = async (raw: string) => {
     try {
@@ -424,14 +495,86 @@ export const DirectDownloadTab: React.FC<DirectDownloadTabProps> = ({
 
       <div className="form-row-2">
         <div className="form-field">
-          <label>儲存檔名 (自動過濾 Windows 非法字元)</label>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <label style={{ margin: 0 }}>儲存檔名 (自動過濾 Windows 非法字元)</label>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ height: '22px', padding: '0 8px', fontSize: '11px' }}
+              disabled={cleaningFilename || (!filename.trim() && !probeInfo?.filename && !trimmedUrl)}
+              onClick={() => void handleCleanFilename()}
+              title="移除站點前綴、廣告字樣並建議分類"
+            >
+              {cleaningFilename ? (
+                <Loader2 size={11} className="spin" />
+              ) : (
+                <Wand2 size={11} />
+              )}
+              智慧整理檔名
+            </button>
+          </div>
           <input
             type="text"
             placeholder="留空將自動依伺服器標頭命名"
             value={filename}
-            onChange={(e) => setFilename(e.target.value)}
+            onChange={(e) => {
+              setFilename(e.target.value);
+              if (cleanResult) setCleanResult(null);
+            }}
             className="input-control"
           />
+          {cleanError && (
+            <span style={{ fontSize: '11px', color: 'var(--danger)' }}>{cleanError}</span>
+          )}
+          {cleanResult && (
+            <div
+              className="alert-banner"
+              style={{
+                padding: '6px 10px',
+                fontSize: '11.5px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '5px',
+                marginTop: '4px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <span className="mono" style={{ fontWeight: 600, wordBreak: 'break-all' }}>
+                  建議：{cleanResult.suggestedFilename}
+                </span>
+                <span className="badge badge-accent" style={{ flexShrink: 0 }}>
+                  {cleanResult.usedAi ? 'AI' : '規則'} · {categoryLabel(cleanResult.suggestedCategory)}
+                </span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                  {cleanResult.reason}
+                </span>
+                <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ height: '22px', padding: '0 8px', fontSize: '11px' }}
+                    onClick={() => {
+                      setFilename(cleanResult.suggestedFilename);
+                      setCategory(cleanResult.suggestedCategory);
+                      setCleanResult(null);
+                    }}
+                  >
+                    套用檔名與分類
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ height: '22px', padding: '0 6px', fontSize: '11px' }}
+                    onClick={() => setCleanResult(null)}
+                  >
+                    略過
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
         <div className="form-field">
           <label>檔案自動歸檔分類</label>
@@ -673,6 +816,155 @@ export const DirectDownloadTab: React.FC<DirectDownloadTabProps> = ({
               >
                 加入標頭
               </button>
+            </div>
+          </div>
+
+          <div
+            style={{
+              paddingTop: '8px',
+              borderTop: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div className="form-row-2">
+              <div className="form-field">
+                <label style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                  <Globe size={12} /> 單任務 Proxy 覆寫 (v0.7.0)
+                </label>
+                <select
+                  className="select-control"
+                  value={
+                    proxyOverride === '' || proxyOverride === 'direct' || proxyOverride === 'system'
+                      ? proxyOverride
+                      : '__custom__'
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__custom__') {
+                      if (!proxyOverride || proxyOverride === 'direct' || proxyOverride === 'system') {
+                        setProxyOverride('http://127.0.0.1:7890');
+                      }
+                    } else {
+                      setProxyOverride(val);
+                    }
+                  }}
+                >
+                  <option value="">自動 (套用網域代理規則 / 全域預設)</option>
+                  <option value="direct">direct (強制直連，略過系統代理)</option>
+                  <option value="system">system (使用作業系統代理)</option>
+                  <option value="__custom__">自訂 HTTP / SOCKS5 代理位址…</option>
+                </select>
+              </div>
+              <div className="form-field">
+                <label>自訂代理位址 (選填)</label>
+                <input
+                  type="text"
+                  className="input-control mono"
+                  placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+                  value={proxyOverride}
+                  onChange={(e) => setProxyOverride(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <label style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '5px' }}>
+                  <GitBranch size={12} /> 備援鏡像來源 Mirror URLs (每行一個 URL，啟動多源分段加速)
+                </label>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: '24px', padding: '0 10px', fontSize: '11.5px' }}
+                  disabled={probingMirrors}
+                  onClick={() => void handleProbeMirrors()}
+                >
+                  {probingMirrors ? (
+                    <Loader2 size={12} className="spin" />
+                  ) : (
+                    <Sparkles size={12} />
+                  )}
+                  一致性探測
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                className="textarea-control mono"
+                style={{ fontSize: '11.5px' }}
+                placeholder={'https://mirror1.example.com/file.bin\nhttps://mirror2.example.com/file.bin'}
+                value={mirrorUrlsText}
+                onChange={(e) => {
+                  setMirrorUrlsText(e.target.value);
+                  setMirrorProbeResult(null);
+                }}
+              />
+              {mirrorProbeError && (
+                <span style={{ fontSize: '11.5px', color: 'var(--danger)' }}>
+                  {mirrorProbeError}
+                </span>
+              )}
+              {mirrorProbeResult && (
+                <div
+                  className="panel-box"
+                  style={{ padding: '8px 10px', fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: '6px' }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong>
+                      主來源：{mirrorProbeResult.primary.totalBytes != null
+                        ? formatBytes(mirrorProbeResult.primary.totalBytes)
+                        : '未知大小'}
+                      {mirrorProbeResult.primary.supportsRange ? ' · 支援 Range' : ' · 不支援 Range'}
+                    </strong>
+                    {(() => {
+                      const allMatch =
+                        mirrorProbeResult.mirrors.length > 0 &&
+                        mirrorProbeResult.mirrors.every((m) => m.reachable && m.matchesPrimary);
+                      return (
+                        <span className={`badge ${allMatch ? 'badge-success' : 'badge-warning'}`}>
+                          {allMatch ? '全部鏡像一致' : '部分鏡像不可達或不一致'}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {mirrorProbeResult.mirrors.map((m, idx) => (
+                      <div
+                        key={`${m.url}-${idx}`}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '8px',
+                          fontSize: '11px',
+                          padding: '3px 6px',
+                          borderRadius: '6px',
+                          background: 'var(--bg-elevated)',
+                        }}
+                      >
+                        <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {m.domain || m.url}
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                          <span className="num-tabular" style={{ color: 'var(--text-tertiary)' }}>
+                            {m.latencyMs}ms
+                          </span>
+                          {m.reachable ? (
+                            <span className={`badge ${m.matchesPrimary ? 'badge-success' : 'badge-danger'}`}>
+                              {m.matchesPrimary ? '一致' : '不一致'}
+                            </span>
+                          ) : (
+                            <span className="badge badge-danger" title={m.error ?? undefined}>
+                              離線
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

@@ -241,6 +241,10 @@ pub struct DownloadTask {
     pub defender_scan_note: Option<String>,
     #[serde(default)]
     pub motw_applied: Option<bool>,
+    #[serde(default)]
+    pub proxy_override: Option<String>,
+    #[serde(default)]
+    pub mirror_urls: Vec<String>,
 }
 
 /// Target destination for automatic post-download backup upload.
@@ -416,12 +420,16 @@ pub struct TaskDetailSnapshot {
     pub logs: Vec<WorkerLogEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeRequest {
     pub url: String,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub proxy_override: Option<String>,
+    #[serde(default)]
+    pub mirror_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,6 +447,30 @@ pub struct ProbeResult {
     pub last_modified: Option<String>,
     pub category: Category,
     pub recommended_connections: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorCandidateInfo {
+    pub url: String,
+    pub domain: String,
+    pub reachable: bool,
+    pub supports_range: bool,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    pub matches_primary: bool,
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorProbeResult {
+    pub primary: ProbeResult,
+    pub mirrors: Vec<MirrorCandidateInfo>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -461,6 +493,10 @@ pub struct AddTaskRequest {
     pub start_immediately: Option<bool>,
     #[serde(default)]
     pub auto_upload: Option<AutoUploadTarget>,
+    #[serde(default)]
+    pub proxy_override: Option<String>,
+    #[serde(default)]
+    pub mirror_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -606,6 +642,18 @@ pub struct EngineSettings {
     pub defender_scan_enabled: bool,
     #[serde(default = "default_true")]
     pub motw_enabled: bool,
+    #[serde(default)]
+    pub proxy_rules: Vec<crate::network_routing::ProxyRule>,
+    #[serde(default)]
+    pub default_proxy: String,
+    #[serde(default)]
+    pub doh_enabled: bool,
+    #[serde(default)]
+    pub doh_provider: crate::network_routing::DohProvider,
+    #[serde(default)]
+    pub doh_custom_url: String,
+    #[serde(default)]
+    pub prefer_http3: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -730,6 +778,8 @@ pub struct PlatformInfo {
     pub sparse_io_strategy: String,
     pub system_proxy: Option<String>,
     pub bridge_port: u16,
+    #[serde(default)]
+    pub http3_supported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

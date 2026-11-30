@@ -14,7 +14,7 @@ use crate::platform::{
     apply_motw_zone_identifier, is_defender_scannable_filename, sanitize_windows_filename,
     scan_file_with_defender,
 };
-use crate::probe::probe_url;
+use crate::probe::probe_url_routed;
 use crate::torrent::AddTorrentRequest;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -494,7 +494,8 @@ impl DownloadEngine {
             }
         }
 
-        probe_url(&self.deps.client, &req).await
+        let settings_snap = self.deps.settings.read().clone();
+        probe_url_routed(&self.deps.proxy_pool, &settings_snap, &req).await
     }
 
     pub async fn add_task(&self, mut req: AddTaskRequest) -> Result<DownloadTask> {
@@ -689,6 +690,16 @@ impl DownloadEngine {
             defender_scan_status: None,
             defender_scan_note: None,
             motw_applied: None,
+            proxy_override: req
+                .proxy_override
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            mirror_urls: req
+                .mirror_urls
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
         };
 
         self.deps.storage.upsert_task_with_segments(&task_model)?;
@@ -855,6 +866,8 @@ impl DownloadEngine {
             defender_scan_status: None,
             defender_scan_note: None,
             motw_applied: None,
+            proxy_override: None,
+            mirror_urls: Vec::new(),
         };
 
         self.deps.storage.upsert_task_with_segments(&task_model)?;

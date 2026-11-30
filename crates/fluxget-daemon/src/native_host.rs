@@ -76,6 +76,8 @@ async fn handle_extension_message(msg: Value) -> Value {
 
     let endpoint = if action == "media_intercept" {
         format!("{BRIDGE_BASE}/api/v1/media/intercept")
+    } else if action == "model_hub_handoff" {
+        format!("{BRIDGE_BASE}/api/v1/model-hub/handoff")
     } else {
         format!("{BRIDGE_BASE}/api/v1/intercept")
     };

@@ -1,16 +1,19 @@
 use crate::models::{
-    compute_smart_connections, Category, ProbeRequest, ProbeResult, DEFAULT_CONNECTIONS,
+    compute_smart_connections, Category, EngineSettings, MirrorCandidateInfo, MirrorProbeResult,
+    ProbeRequest, ProbeResult, DEFAULT_CONNECTIONS,
 };
+use crate::network_routing::{resolve_effective_proxy, ProxyClientPool, HTTP3_COMPILED};
 use crate::platform::{detect_system_proxy, sanitize_windows_filename};
 use anyhow::{Context, Result};
+use futures_util::future::join_all;
 use percent_encoding::percent_decode_str;
 use reqwest::header::{
     HeaderMap, HeaderName, HeaderValue, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH,
     CONTENT_RANGE, CONTENT_TYPE, ETAG, LAST_MODIFIED, RANGE, USER_AGENT,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 pub const DEFAULT_BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
@@ -37,6 +40,190 @@ pub fn build_http_client_with_tls(allow_insecure_tls: bool) -> Result<reqwest::C
     }
 
     builder.build().context("無法初始化 HTTP/TLS 用戶端")
+}
+
+pub async fn client_for_target(
+    pool: &ProxyClientPool,
+    settings: &EngineSettings,
+    url: &str,
+    proxy_override: Option<&str>,
+    allow_insecure_tls: bool,
+    force_no_http3: bool,
+) -> Result<reqwest::Client> {
+    let sys_proxy = detect_system_proxy();
+    let eff_proxy = resolve_effective_proxy(
+        url,
+        proxy_override,
+        &settings.proxy_rules,
+        &settings.default_proxy,
+        sys_proxy.as_deref(),
+    );
+    pool.get_or_build(
+        &eff_proxy,
+        allow_insecure_tls,
+        settings.doh_enabled,
+        settings.doh_provider,
+        &settings.doh_custom_url,
+        settings.prefer_http3 && !force_no_http3,
+    )
+    .await
+}
+
+pub async fn probe_url_routed(
+    pool: &ProxyClientPool,
+    settings: &EngineSettings,
+    req: &ProbeRequest,
+) -> Result<ProbeResult> {
+    let allow_insecure = req
+        .headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("X-FluxGet-Insecure-Tls"));
+    let client = client_for_target(
+        pool,
+        settings,
+        &req.url,
+        req.proxy_override.as_deref(),
+        allow_insecure,
+        false,
+    )
+    .await?;
+
+    match probe_url(&client, req).await {
+        Ok(res) => Ok(res),
+        Err(first_err) if HTTP3_COMPILED && settings.prefer_http3 => {
+            let fallback_client = client_for_target(
+                pool,
+                settings,
+                &req.url,
+                req.proxy_override.as_deref(),
+                allow_insecure,
+                true,
+            )
+            .await?;
+            probe_url(&fallback_client, req).await.map_err(|_| first_err)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub fn check_mirror_consistency(primary: &ProbeResult, mirror: &ProbeResult) -> (bool, Option<String>) {
+    if !primary.supports_range {
+        return (
+            false,
+            Some("主來源不支援 HTTP Range (206)，無法多鏡像分塊協作".to_string()),
+        );
+    }
+    if !mirror.supports_range {
+        return (false, Some("鏡像站不支援 HTTP Range (206)".to_string()));
+    }
+    match (primary.total_bytes, mirror.total_bytes) {
+        (Some(p_sz), Some(m_sz)) if p_sz > 0 && p_sz == m_sz => {}
+        (Some(p_sz), Some(m_sz)) => {
+            return (
+                false,
+                Some(format!("檔案大小不一致（主來源 {p_sz} B vs 鏡像 {m_sz} B）")),
+            );
+        }
+        _ => {
+            return (false, Some("無法確認鏡像站檔案總大小".to_string()));
+        }
+    }
+    if let (Some(ref p_etag), Some(ref m_etag)) = (&primary.etag, &mirror.etag) {
+        let p_trim = p_etag.trim();
+        let m_trim = m_etag.trim();
+        if !p_trim.is_empty()
+            && !m_trim.is_empty()
+            && !p_trim.starts_with("W/")
+            && !m_trim.starts_with("W/")
+            && p_trim != m_trim
+        {
+            return (
+                false,
+                Some(format!("強 ETag 不一致（主來源 {p_trim} vs 鏡像 {m_trim}）")),
+            );
+        }
+    }
+    (true, None)
+}
+
+pub async fn probe_mirrors_routed(
+    pool: &ProxyClientPool,
+    settings: &EngineSettings,
+    primary_url: &str,
+    mirror_urls: &[String],
+    headers: &HashMap<String, String>,
+    proxy_override: Option<&str>,
+) -> Result<MirrorProbeResult> {
+    let primary_req = ProbeRequest {
+        url: primary_url.trim().to_string(),
+        headers: headers.clone(),
+        proxy_override: proxy_override.map(str::to_string),
+        mirror_urls: mirror_urls.to_vec(),
+    };
+    let primary = probe_url_routed(pool, settings, &primary_req).await?;
+
+    let mut seen = HashSet::new();
+    seen.insert(primary.url.clone());
+    seen.insert(primary.final_url.clone());
+
+    let mut candidates = Vec::new();
+    for raw in mirror_urls {
+        let u = raw.trim();
+        if u.is_empty() || !seen.insert(u.to_string()) {
+            continue;
+        }
+        candidates.push(u.to_string());
+    }
+
+    let futs = candidates.into_iter().map(|mirror_url| {
+        let headers = headers.clone();
+        let proxy_ovr = proxy_override.map(str::to_string);
+        let primary_ref = primary.clone();
+        async move {
+            let started = Instant::now();
+            let domain = Url::parse(&mirror_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string());
+            let req = ProbeRequest {
+                url: mirror_url.clone(),
+                headers,
+                proxy_override: proxy_ovr,
+                mirror_urls: Vec::new(),
+            };
+            match probe_url_routed(pool, settings, &req).await {
+                Ok(m_res) => {
+                    let latency_ms = started.elapsed().as_millis() as u64;
+                    let (matches, err_msg) = check_mirror_consistency(&primary_ref, &m_res);
+                    MirrorCandidateInfo {
+                        url: mirror_url,
+                        domain: m_res.domain,
+                        reachable: true,
+                        supports_range: m_res.supports_range,
+                        total_bytes: m_res.total_bytes,
+                        etag: m_res.etag,
+                        matches_primary: matches,
+                        latency_ms,
+                        error: err_msg,
+                    }
+                }
+                Err(e) => MirrorCandidateInfo {
+                    url: mirror_url,
+                    domain,
+                    reachable: false,
+                    supports_range: false,
+                    total_bytes: None,
+                    etag: None,
+                    matches_primary: false,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    error: Some(format!("{e:#}")),
+                },
+            }
+        }
+    });
+
+    let mirrors = join_all(futs).await;
+    Ok(MirrorProbeResult { primary, mirrors })
 }
 
 pub fn build_request_headers(custom: &HashMap<String, String>) -> HeaderMap {

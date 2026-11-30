@@ -1,5 +1,6 @@
 const statusEl = document.getElementById('bridgeStatus');
 const parsePageBtn = document.getElementById('parsePageBtn');
+const modelHubBtn = document.getElementById('modelHubBtn');
 const streamListEl = document.getElementById('streamList');
 const enabledToggle = document.getElementById('enabledToggle');
 const floatingToggle = document.getElementById('floatingToggle');
@@ -70,6 +71,14 @@ async function loadTabMedia() {
       pageTitle: currentTab.title,
     },
     (resp) => {
+      if (modelHubBtn) {
+        if (resp?.modelHub) {
+          modelHubBtn.style.display = 'block';
+          modelHubBtn.textContent = `🤖 送入 FluxGet Model Hub (${resp.modelHub.label})`;
+        } else {
+          modelHubBtn.style.display = 'none';
+        }
+      }
       const items = Array.isArray(resp?.items) ? resp.items : [];
       if (items.length === 0) {
         streamListEl.innerHTML =
@@ -144,6 +153,27 @@ parsePageBtn.addEventListener('click', () => {
     },
   );
 });
+
+if (modelHubBtn) {
+  modelHubBtn.addEventListener('click', () => {
+    if (!currentTab?.url || !currentTab.url.startsWith('http')) {
+      msgLine.textContent = '目前分頁不是可送入 Model Hub 的網頁網址。';
+      return;
+    }
+    chrome.runtime.sendMessage(
+      {
+        type: 'DISPATCH_MODEL_HUB_HANDOFF',
+        url: currentTab.url,
+        title: currentTab.title,
+      },
+      (r) => {
+        msgLine.textContent = r?.ok
+          ? '✅ 已送入 FluxGet Model Hub！'
+          : '❌ 無法連線 FluxGet，請確認主程式或 Native Host 已安裝';
+      },
+    );
+  });
+}
 
 function saveConfig() {
   chrome.storage.local.get(['mutedHosts'], (cfg) => {

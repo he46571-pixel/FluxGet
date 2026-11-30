@@ -171,6 +171,7 @@ impl DownloadEngine {
                     expected_hash: None,
                     start_immediately: Some(true),
                     auto_upload: None,
+                    ..Default::default()
                 })
                 .await;
         }
@@ -196,6 +197,7 @@ impl DownloadEngine {
             expected_hash,
             start_immediately: Some(true),
             auto_upload: None,
+            ..Default::default()
         })
         .await
     }
@@ -416,6 +418,7 @@ impl DownloadEngine {
             expected_hash: None,
             start_immediately: Some(true),
             auto_upload: None,
+            ..Default::default()
         })
         .await
     }

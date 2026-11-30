@@ -94,6 +94,28 @@ pub fn parse_toast_uri(raw: &str) -> Option<(String, String)> {
     }
 }
 
+/// Parses `fluxget://model-hub?url=<encoded_url>` into the target URL.
+pub fn parse_model_hub_uri(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"');
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("fluxget://model-hub") {
+        return None;
+    }
+    let query = trimmed.split_once('?')?.1.trim_end_matches('/');
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case("url") {
+            let decoded = percent_decode(v.trim());
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
 /// Executes a `fluxget://toast?...` URI action if valid, returning true when handled.
 pub fn handle_protocol_uri(engine: &DownloadEngine, raw_uri: &str) -> bool {
     let Some((action, task_id)) = parse_toast_uri(raw_uri) else {

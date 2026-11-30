@@ -60,6 +60,17 @@ const CloudExplorerModal = lazy(() =>
 const ArchivePreviewModal = lazy(() =>
   import('./components/modals/ArchivePreviewModal').then((m) => ({ default: m.ArchivePreviewModal })),
 );
+const ModelHubModal = lazy(() =>
+  import('./components/modals/ModelHubModal').then((m) => ({ default: m.ModelHubModal })),
+);
+const AiDoctorModal = lazy(() =>
+  import('./components/modals/AiDoctorModal').then((m) => ({ default: m.AiDoctorModal })),
+);
+const CommandPaletteModal = lazy(() =>
+  import('./components/modals/CommandPaletteModal').then((m) => ({
+    default: m.CommandPaletteModal,
+  })),
+);
 
 function isDownloadableClipboardText(text: string): boolean {
   const trimmed = text.trim();
@@ -122,6 +133,7 @@ export function App() {
   const openDeleteConfirm = useDownloadStore((s) => s.openDeleteConfirm);
   const setPostCompleteAction = useDownloadStore((s) => s.setPostCompleteAction);
   const closeContextMenu = useDownloadStore((s) => s.closeContextMenu);
+  const setCommandPaletteOpen = useDownloadStore((s) => s.setCommandPaletteOpen);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastOfferedClipboardRef = useRef<string>('');
@@ -221,6 +233,12 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         closeContextMenu();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
         return;
       }
 
@@ -525,6 +543,9 @@ export function App() {
           <CloudExplorerModal open={cloudExplorerOpen} onClose={() => setCloudExplorerOpen(false)} />
         )}
         <ArchivePreviewModal />
+        <ModelHubModal />
+        <AiDoctorModal />
+        <CommandPaletteModal />
         {cloudSafetyOpen && (
           <CloudSafetyModal open={cloudSafetyOpen} onClose={() => setCloudSafetyOpen(false)} />
         )}

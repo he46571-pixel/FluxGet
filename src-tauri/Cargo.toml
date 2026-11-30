@@ -1,6 +1,6 @@
 [package]
 name = "fluxget-desktop"
-version = "0.6.0"
+version = "0.7.0"
 edition.workspace = true
 license.workspace = true
 description = "FluxGet (極流下載器) — High-speed multi-threaded download manager for Windows 11 & Windows 10"
@@ -28,3 +28,4 @@ base64.workspace = true
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+http3 = ["fluxget-core/http3"]

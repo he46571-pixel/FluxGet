@@ -276,6 +276,7 @@ pub async fn preview_remote_zip(
         &ProbeRequest {
             url: url.trim().to_string(),
             headers: headers.clone(),
+            ..Default::default()
         },
     )
     .await?;

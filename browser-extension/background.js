@@ -2,6 +2,7 @@ const BRIDGE_BASE = 'http://127.0.0.1:17890';
 const BRIDGE_INTERCEPT_URL = `${BRIDGE_BASE}/api/v1/intercept`;
 const BRIDGE_MEDIA_URL = `${BRIDGE_BASE}/api/v1/media/intercept`;
 const BRIDGE_MEDIA_TASK_URL = `${BRIDGE_BASE}/api/v1/media/tasks`;
+const BRIDGE_MODEL_HUB_HANDOFF_URL = `${BRIDGE_BASE}/api/v1/model-hub/handoff`;
 const BRIDGE_TARGETS_URL = `${BRIDGE_BASE}/api/v1/targets`;
 const BRIDGE_TARGETS_BROWSE_URL = `${BRIDGE_BASE}/api/v1/targets/browse`;
 const NATIVE_HOST_NAME = 'com.fluxget.bridge';
@@ -77,6 +78,32 @@ function isSupportedVideoPlatform(rawUrl) {
   }
 }
 
+function detectModelHubUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (host === 'huggingface.co' || host === 'hf.co') {
+      const reserved = new Set([
+        'models', 'datasets', 'spaces', 'docs', 'pricing', 'login',
+        'join', 'settings', 'organizations', 'enterprise', 'blog', 'papers',
+      ]);
+      if (parts[0] === 'datasets' && parts.length >= 3) {
+        return { provider: 'huggingface', label: 'HuggingFace 資料集', url: rawUrl };
+      }
+      if (parts.length >= 2 && !reserved.has(parts[0].toLowerCase())) {
+        return { provider: 'huggingface', label: 'HuggingFace 模型庫', url: rawUrl };
+      }
+    }
+    if (host === 'github.com' && parts.length >= 3 && parts[2].toLowerCase() === 'releases') {
+      return { provider: 'github', label: 'GitHub Releases', url: rawUrl };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 function getHeader(headers, name) {
   if (!headers) return '';
   const target = name.toLowerCase();
@@ -118,6 +145,11 @@ chrome.runtime.onInstalled.addListener(() => {
       id: 'fluxget-parse-media',
       title: '使用 FluxGet 解析下載此頁影音 (YouTube / 串流)',
       contexts: ['page', 'link', 'video', 'audio'],
+    });
+    chrome.contextMenus.create({
+      id: 'fluxget-model-hub',
+      title: '🤖 送入 FluxGet Model Hub (GitHub Releases / HuggingFace)',
+      contexts: ['page', 'link'],
     });
   });
 });
@@ -281,8 +313,39 @@ async function dispatchMediaTaskDirectToFluxGet(payload) {
   return false;
 }
 
+async function dispatchModelHubHandoffToFluxGet(payload) {
+  try {
+    const resp = await fetch(BRIDGE_MODEL_HUB_HANDOFF_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (resp.ok) return true;
+  } catch {
+    // fallback to Native Messaging
+  }
+  try {
+    const reply = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
+      action: 'model_hub_handoff',
+      ...payload,
+    });
+    return Boolean(reply && (reply.accepted || reply.ok));
+  } catch {
+    return false;
+  }
+}
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const pageUrl = tab?.url || info.pageUrl || '';
+  if (info.menuItemId === 'fluxget-model-hub') {
+    const targetUrl = info.linkUrl || pageUrl;
+    if (!targetUrl || !targetUrl.startsWith('http')) return;
+    await dispatchModelHubHandoffToFluxGet({
+      url: targetUrl,
+      title: tab?.title || '',
+    });
+    return;
+  }
   if (info.menuItemId === 'fluxget-parse-media') {
     const targetUrl = info.linkUrl || info.srcUrl || pageUrl;
     if (!targetUrl || !targetUrl.startsWith('http')) return;
@@ -383,10 +446,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       sendResponse({
         platformMatch: isSupportedVideoPlatform(tabUrl),
+        modelHub: detectModelHubUrl(tabUrl),
         pageUrl: tabUrl,
         pageTitle: tabTitle,
         items: tabId >= 0 ? tabMediaMap.get(tabId) || [] : [],
       });
+      return;
+    }
+
+    if (msg?.type === 'DISPATCH_MODEL_HUB_HANDOFF') {
+      const targetUrl = msg.url || sender.tab?.url || '';
+      if (!targetUrl || !targetUrl.startsWith('http')) {
+        sendResponse({ ok: false });
+        return;
+      }
+      const ok = await dispatchModelHubHandoffToFluxGet({
+        url: targetUrl,
+        title: msg.title || sender.tab?.title || '',
+      });
+      sendResponse({ ok });
       return;
     }
 

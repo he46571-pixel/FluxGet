@@ -2,16 +2,23 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   AddTaskRequest,
   AddTorrentRequest,
+  AiCommandAction,
+  AiConnectionTestResult,
+  AiDiagnosisResult,
+  AiProviderConfig,
+  AiSuggestedFix,
   AppUpdateInfo,
   ArchivePreviewResult,
   BackupImportSummary,
   BatchUploadResult,
   BrowseUploadTargetResult,
   BtSettings,
+  CleanedFilenameResult,
   CloudExplorerTarget,
   CloudTransferProgress,
   CloudTransferRequest,
   DiskSpaceInfo,
+  DohProvider,
   DownloadTask,
   EngineSettings,
   FileHashesResult,
@@ -24,6 +31,9 @@ import type {
   MediaProbeResult,
   MediaTaskRequest,
   MediaToolsStatus,
+  MirrorProbeResult,
+  ModelHubEnqueueRequest,
+  ModelHubInspectResult,
   ParsedCommandRequest,
   PlatformInfo,
   ProbeRequest,
@@ -815,8 +825,8 @@ export const fluxClient = {
       });
     }
     return {
-      currentVersion: '0.6.0',
-      latestVersion: '0.6.0',
+      currentVersion: '0.7.0',
+      latestVersion: '0.7.0',
       hasUpdate: false,
       releaseUrl: '',
       notes: '',
@@ -968,6 +978,127 @@ export const fluxClient = {
       });
     }
     throw new Error('本機壓縮包預覽僅支援於 FluxGet 桌面版執行');
+  },
+
+  async probeMirrors(
+    url: string,
+    mirrorUrls: string[],
+    headers?: Record<string, string>,
+    proxyOverride?: string,
+  ): Promise<MirrorProbeResult> {
+    if (isTauriRuntime()) {
+      return invoke<MirrorProbeResult>('probe_mirrors_cmd', {
+        url,
+        mirrorUrls,
+        headers: headers ?? null,
+        proxyOverride: proxyOverride?.trim() || null,
+      });
+    }
+    throw new Error('多鏡像一致性探測僅支援於 FluxGet 桌面版執行');
+  },
+
+  async testDoh(
+    host: string,
+    provider: DohProvider,
+    customUrl?: string,
+  ): Promise<string[]> {
+    if (isTauriRuntime()) {
+      return invoke<string[]>('test_doh_cmd', {
+        host,
+        provider,
+        customUrl: customUrl?.trim() || null,
+      });
+    }
+    throw new Error('DoH DNS 測試僅支援於 FluxGet 桌面版執行');
+  },
+
+  async aiListProviders(): Promise<AiProviderConfig[]> {
+    if (isTauriRuntime()) {
+      return invoke<AiProviderConfig[]>('ai_list_providers_cmd');
+    }
+    return [];
+  },
+
+  async aiSaveProvider(config: AiProviderConfig): Promise<AiProviderConfig> {
+    if (isTauriRuntime()) {
+      return invoke<AiProviderConfig>('ai_save_provider_cmd', { config });
+    }
+    throw new Error('AI 設定儲存僅支援於 FluxGet 桌面版執行');
+  },
+
+  async aiDeleteProvider(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('ai_delete_provider_cmd', { id });
+    }
+  },
+
+  async aiTestProvider(config: AiProviderConfig): Promise<AiConnectionTestResult> {
+    if (isTauriRuntime()) {
+      return invoke<AiConnectionTestResult>('ai_test_provider_cmd', { config });
+    }
+    throw new Error('AI 連線測試僅支援於 FluxGet 桌面版執行');
+  },
+
+  async aiDiagnoseTask(taskId: string, useAi = true): Promise<AiDiagnosisResult> {
+    if (isTauriRuntime()) {
+      return invoke<AiDiagnosisResult>('ai_diagnose_task_cmd', { taskId, useAi });
+    }
+    throw new Error('AI 網路醫生僅支援於 FluxGet 桌面版執行');
+  },
+
+  async aiApplyFix(taskId: string, fix: AiSuggestedFix): Promise<DownloadTask> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask>('ai_apply_fix_cmd', { taskId, fix });
+    }
+    throw new Error('套用 AI 修復建議僅支援於 FluxGet 桌面版執行');
+  },
+
+  async aiParseCommand(
+    input: string,
+    execute: boolean,
+    useAi: boolean,
+  ): Promise<AiCommandAction> {
+    if (isTauriRuntime()) {
+      return invoke<AiCommandAction>('ai_parse_command_cmd', { input, execute, useAi });
+    }
+    throw new Error('指令列解析僅支援於 FluxGet 桌面版執行');
+  },
+
+  async aiCleanFilename(
+    filename: string,
+    url?: string,
+    pageTitle?: string,
+    useAi = true,
+  ): Promise<CleanedFilenameResult> {
+    if (isTauriRuntime()) {
+      return invoke<CleanedFilenameResult>('ai_clean_filename_cmd', {
+        filename,
+        url: url || null,
+        pageTitle: pageTitle || null,
+        useAi,
+      });
+    }
+    throw new Error('智慧檔名清洗僅支援於 FluxGet 桌面版執行');
+  },
+
+  async modelHubInspect(
+    urlOrRepo: string,
+    proxyOverride?: string,
+  ): Promise<ModelHubInspectResult> {
+    if (isTauriRuntime()) {
+      return invoke<ModelHubInspectResult>('model_hub_inspect_cmd', {
+        urlOrRepo,
+        proxyOverride: proxyOverride?.trim() || null,
+      });
+    }
+    throw new Error('Model Hub / GitHub Release 解析僅支援於 FluxGet 桌面版執行');
+  },
+
+  async modelHubEnqueue(req: ModelHubEnqueueRequest): Promise<DownloadTask[]> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask[]>('model_hub_enqueue_cmd', { req });
+    }
+    throw new Error('Model Hub 批次加入佇列僅支援於 FluxGet 桌面版執行');
   },
 
   async rcloneStatus(): Promise<RcloneDriveStatus> {

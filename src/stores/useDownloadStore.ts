@@ -5,6 +5,8 @@ import { playCompleteChime } from '../utils/sound';
 import { parseBtUnifiedId } from '../utils/unifiedTasks';
 import type {
   AddTaskRequest,
+  AiProviderConfig,
+  AiSuggestedFix,
   Category,
   CloudTransferProgress,
   CloudTransferRequest,
@@ -72,6 +74,7 @@ interface DownloadStoreState {
   uploadRecords: UploadRecord[];
   uploadProgress: WebDavUploadProgress | null;
   siteProfiles: SiteProfile[];
+  aiProviders: AiProviderConfig[];
   updateProgress: UpdateProgressSnapshot | null;
   cloudTransfers: CloudTransferProgress[];
   fullscreenQuietActive: boolean;
@@ -120,6 +123,10 @@ interface DownloadStoreState {
   deleteConfirmTaskIds: string[] | null;
   refreshUrlTaskId: string | null;
   archivePreviewTarget: ArchivePreviewTarget | null;
+  commandPaletteOpen: boolean;
+  modelHubOpen: boolean;
+  modelHubPresetUrl: string;
+  aiDoctorTaskId: string | null;
 
   // Actions
   initialize: () => () => void;
@@ -159,6 +166,11 @@ interface DownloadStoreState {
   setStatsModalOpen: (open: boolean) => void;
   openArchivePreview: (target: ArchivePreviewTarget) => void;
   closeArchivePreview: () => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  openModelHub: (presetUrl?: string) => void;
+  closeModelHub: () => void;
+  openAiDoctor: (taskId: string) => void;
+  closeAiDoctor: () => void;
   openBtModal: (
     presetSource?: string,
     presetTorrentFile?: { filename: string; base64: string } | null,
@@ -206,6 +218,10 @@ interface DownloadStoreState {
   cancelCloudTransfer: (id: string) => Promise<void>;
   clearCloudTransfers: () => Promise<void>;
   scanTaskDefender: (taskId: string) => Promise<DownloadTask>;
+  refreshAiProviders: () => Promise<void>;
+  saveAiProvider: (config: AiProviderConfig) => Promise<AiProviderConfig>;
+  deleteAiProvider: (id: string) => Promise<void>;
+  applyAiFix: (taskId: string, fix: AiSuggestedFix) => Promise<DownloadTask>;
 }
 
 export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
@@ -224,6 +240,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   uploadRecords: [],
   uploadProgress: null,
   siteProfiles: [],
+  aiProviders: [],
   updateProgress: null,
   cloudTransfers: [],
   fullscreenQuietActive: false,
@@ -268,6 +285,10 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   deleteConfirmTaskIds: null,
   refreshUrlTaskId: null,
   archivePreviewTarget: null,
+  commandPaletteOpen: false,
+  modelHubOpen: false,
+  modelHubPresetUrl: '',
+  aiDoctorTaskId: null,
 
   initialize: () => {
     const initialStyle: UiStyle =
@@ -421,6 +442,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     let unlistenMedia: (() => void) | null = null;
     let unlistenUpdateProgress: (() => void) | null = null;
     let unlistenCloudTransfer: (() => void) | null = null;
+    let unlistenModelHub: (() => void) | null = null;
     if (isTauriRuntime()) {
       void listen<MediaInterceptPayload>('fluxget://media-intercept', (event) => {
         const p = event.payload;
@@ -460,6 +482,14 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
         });
       }).then((fn) => {
         unlistenCloudTransfer = fn;
+      });
+
+      void listen<{ url?: string }>('fluxget://model-hub-handoff', (event) => {
+        if (event.payload?.url) {
+          get().openModelHub(event.payload.url);
+        }
+      }).then((fn) => {
+        unlistenModelHub = fn;
       });
 
       void fluxClient
@@ -540,6 +570,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       if (unlistenMedia) unlistenMedia();
       if (unlistenUpdateProgress) unlistenUpdateProgress();
       if (unlistenCloudTransfer) unlistenCloudTransfer();
+      if (unlistenModelHub) unlistenModelHub();
     };
   },
 
@@ -666,6 +697,12 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   setStatsModalOpen: (statsModalOpen) => set({ statsModalOpen }),
   openArchivePreview: (archivePreviewTarget) => set({ archivePreviewTarget }),
   closeArchivePreview: () => set({ archivePreviewTarget: null }),
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+  openModelHub: (presetUrl = '') =>
+    set({ modelHubOpen: true, modelHubPresetUrl: presetUrl }),
+  closeModelHub: () => set({ modelHubOpen: false, modelHubPresetUrl: '' }),
+  openAiDoctor: (taskId) => set({ aiDoctorTaskId: taskId }),
+  closeAiDoctor: () => set({ aiDoctorTaskId: null }),
   openBtModal: (presetSource = '', presetTorrentFile = null) =>
     set({
       btModalOpen: true,
@@ -943,6 +980,31 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
 
   scanTaskDefender: async (taskId) => {
     const updated = await fluxClient.scanTaskDefender(taskId);
+    set((s) => ({
+      tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)),
+    }));
+    return updated;
+  },
+
+  refreshAiProviders: async () => {
+    const list = await fluxClient.aiListProviders();
+    set({ aiProviders: list });
+  },
+
+  saveAiProvider: async (config) => {
+    const saved = await fluxClient.aiSaveProvider(config);
+    const list = await fluxClient.aiListProviders();
+    set({ aiProviders: list });
+    return saved;
+  },
+
+  deleteAiProvider: async (id) => {
+    await fluxClient.aiDeleteProvider(id);
+    set((s) => ({ aiProviders: s.aiProviders.filter((p) => p.id !== id) }));
+  },
+
+  applyAiFix: async (taskId, fix) => {
+    const updated = await fluxClient.aiApplyFix(taskId, fix);
     set((s) => ({
       tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)),
     }));

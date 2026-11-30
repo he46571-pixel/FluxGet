@@ -33,6 +33,16 @@ pub fn run() {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
+            if let Some(mh_url) = argv
+                .iter()
+                .skip(1)
+                .find_map(|a| toast::parse_model_hub_uri(a))
+            {
+                let _ = app.emit(
+                    "fluxget://model-hub-handoff",
+                    serde_json::json!({ "url": mh_url }),
+                );
+            }
             if let Some(torrent_path) = argv
                 .iter()
                 .skip(1)
@@ -103,6 +113,36 @@ pub fn run() {
                     let _ = app_for_media.emit("fluxget://media-intercept", payload);
                 }
             });
+
+            let app_for_model_hub = app_handle.clone();
+            let mut model_hub_rx = engine.subscribe_model_hub_handoff();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(url) = model_hub_rx.recv().await {
+                    if let Some(w) = app_for_model_hub.get_webview_window("main") {
+                        let _ = w.show();
+                        let _ = w.unminimize();
+                        let _ = w.set_focus();
+                    }
+                    let _ = app_for_model_hub.emit(
+                        "fluxget://model-hub-handoff",
+                        serde_json::json!({ "url": url }),
+                    );
+                }
+            });
+
+            if let Some(mh_url) = std::env::args()
+                .skip(1)
+                .find_map(|a| toast::parse_model_hub_uri(&a))
+            {
+                let app_for_cold_mh = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    let _ = app_for_cold_mh.emit(
+                        "fluxget://model-hub-handoff",
+                        serde_json::json!({ "url": mh_url }),
+                    );
+                });
+            }
 
             // Use WebView2's native opaque surface without DwmExtendFrameIntoClientArea/apply_mica
             // to prevent Windows 11 Build 26xxx/28xxx DWM focus-switch white-screen repaint loss.
@@ -329,6 +369,18 @@ pub fn run() {
             commands::scan_task_defender_cmd,
             commands::preview_remote_archive_cmd,
             commands::preview_local_archive_cmd,
+            commands::probe_mirrors_cmd,
+            commands::test_doh_cmd,
+            commands::ai_list_providers_cmd,
+            commands::ai_save_provider_cmd,
+            commands::ai_delete_provider_cmd,
+            commands::ai_test_provider_cmd,
+            commands::ai_diagnose_task_cmd,
+            commands::ai_apply_fix_cmd,
+            commands::ai_parse_command_cmd,
+            commands::ai_clean_filename_cmd,
+            commands::model_hub_inspect_cmd,
+            commands::model_hub_enqueue_cmd,
             commands::open_dropzone_window,
             commands::focus_main_window,
             commands::compute_task_hashes_cmd,

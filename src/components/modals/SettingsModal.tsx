@@ -10,10 +10,13 @@ import { NetworkConnectionsSection } from './settings/NetworkConnectionsSection'
 import { SiteProfilesSection } from './settings/SiteProfilesSection';
 import { UpdaterSection } from './settings/UpdaterSection';
 
+import { AiSettingsSection } from './settings/AiSettingsSection';
+
 type SettingsSectionTab =
   | 'all'
   | 'general'
   | 'network'
+  | 'ai'
   | 'sites'
   | 'cloud'
   | 'media'
@@ -138,6 +141,7 @@ export const SettingsModal: React.FC = () => {
               { id: 'all', label: '全部設定' },
               { id: 'general', label: '一般與防休眠' },
               { id: 'network', label: '連線與排程' },
+              { id: 'ai', label: 'AI 助理與金鑰' },
               { id: 'sites', label: '站點認證 (Site Profiles)' },
               { id: 'cloud', label: '雲端備份與規則' },
               { id: 'media', label: '影音核心與診斷' },
@@ -183,6 +187,8 @@ export const SettingsModal: React.FC = () => {
                 inTauri={inTauri}
               />
             )}
+
+            {show('ai') && <AiSettingsSection inTauri={inTauri} />}
 
             {show('sites') && <SiteProfilesSection inTauri={inTauri} />}
 

@@ -683,6 +683,32 @@
       hdr.appendChild(hdrRight);
       menuEl.appendChild(hdr);
 
+      const modelHub = sniffer.isModelHubPage(location.href);
+      if (modelHub) {
+        const mhBtn = document.createElement('button');
+        mhBtn.type = 'button';
+        mhBtn.className = 'fg-item fg-item-primary';
+        const mhTitle = document.createElement('span');
+        mhTitle.className = 'fg-item-title';
+        mhTitle.textContent = `🤖 送入 FluxGet Model Hub (${modelHub.label})`;
+        const mhSub = document.createElement('span');
+        mhSub.className = 'fg-item-sub';
+        mhSub.textContent = '批次挑選權重 / 發行檔並自動核對 SHA-256';
+        mhBtn.appendChild(mhTitle);
+        mhBtn.appendChild(mhSub);
+        mhBtn.addEventListener('click', async () => {
+          closeMenu();
+          const r = await sniffer.dispatchModelHubHandoff(location.href, document.title);
+          showToast(
+            r?.ok
+              ? '已送入 FluxGet Model Hub 解析檔案清單'
+              : '無法喚醒 FluxGet，請確認主程式或 Native Host 已註冊',
+            !r?.ok,
+          );
+        });
+        menuEl.appendChild(mhBtn);
+      }
+
       const isPlatform = resp?.platformMatch || sniffer.isPlatformHost(location.hostname);
       if (isPlatform) {
         const btn = document.createElement('button');
@@ -794,7 +820,7 @@
         }
       }
 
-      if (!isPlatform && items.length === 0) {
+      if (!isPlatform && !modelHub && items.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'fg-item-sub';
         empty.style.padding = '4px 6px';
@@ -828,6 +854,13 @@
     ensureShadowUi();
     hostEl.style.display = 'block';
     currentVideo = positionInfo?.videoEl || null;
+    if (pillBtn) {
+      if (positionInfo?.modelHub && !positionInfo?.videoEl) {
+        pillBtn.innerHTML = `<span class="fg-bolt">🤖</span><span>送入 FluxGet Model Hub</span>`;
+      } else {
+        pillBtn.innerHTML = `<span class="fg-bolt">⚡</span><span>FluxGet 下載此影片</span>`;
+      }
+    }
     if (wrapEl && positionInfo) {
       wrapEl.style.top = `${positionInfo.top}px`;
       wrapEl.style.right = `${positionInfo.right}px`;

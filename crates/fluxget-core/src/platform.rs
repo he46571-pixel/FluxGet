@@ -223,6 +223,7 @@ mod imp {
                 .to_string(),
             system_proxy: detect_system_proxy(),
             bridge_port,
+            http3_supported: crate::network_routing::HTTP3_COMPILED,
         }
     }
 
@@ -318,6 +319,7 @@ mod imp {
             sparse_io_strategy: "Zero-Merge Sparse Direct Offset Write (256KB Buffer)".to_string(),
             system_proxy: detect_system_proxy(),
             bridge_port,
+            http3_supported: crate::network_routing::HTTP3_COMPILED,
         }
     }
 

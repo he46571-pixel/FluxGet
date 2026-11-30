@@ -1,7 +1,9 @@
 import React from 'react';
 import {
   BarChart3,
+  Boxes,
   Cloud,
+  Command,
   Download,
   FolderSync,
   Gauge,
@@ -63,6 +65,8 @@ export const TopHeader: React.FC = () => {
   const setCloudSafetyOpen = useDownloadStore((s) => s.setCloudSafetyOpen);
   const setStatsModalOpen = useDownloadStore((s) => s.setStatsModalOpen);
   const openBtModal = useDownloadStore((s) => s.openBtModal);
+  const openModelHub = useDownloadStore((s) => s.openModelHub);
+  const setCommandPaletteOpen = useDownloadStore((s) => s.setCommandPaletteOpen);
 
   return (
     <header className="top-header" data-tauri-drag-region>
@@ -73,7 +77,7 @@ export const TopHeader: React.FC = () => {
         <div>
           <h1 className="brand-title">
             FluxGet
-            <span className="mac-version-pill">{uiStyle === 'apple' ? 'macOS Style' : 'v0.6.0'}</span>
+            <span className="mac-version-pill">{uiStyle === 'apple' ? 'macOS Style' : 'v0.7.0'}</span>
           </h1>
           <div className="brand-sub">
             <span className={`status-dot ${connected ? '' : 'offline'}`} />
@@ -238,6 +242,28 @@ export const TopHeader: React.FC = () => {
               {btActiveCount}
             </span>
           )}
+        </button>
+
+        <button
+          id="open-model-hub-btn"
+          type="button"
+          className="btn"
+          style={{ height: '30px', padding: '0 9px', fontSize: '12px' }}
+          onClick={() => openModelHub('')}
+          title="AI Model Hub & GitHub Releases 智慧下載器 (HuggingFace GGUF / SHA-256)"
+        >
+          <Boxes size={14} style={{ color: 'var(--accent-primary)' }} /> Model Hub
+        </button>
+
+        <button
+          id="open-command-palette-btn"
+          type="button"
+          className="btn"
+          style={{ height: '30px', padding: '0 9px', fontSize: '12px' }}
+          onClick={() => setCommandPaletteOpen(true)}
+          title="全域指令盤與自然語言助理 (Ctrl+K / Cmd+K)"
+        >
+          <Command size={13} /> Ctrl+K
         </button>
 
         <button

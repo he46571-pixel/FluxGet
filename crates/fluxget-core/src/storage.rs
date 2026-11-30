@@ -1,8 +1,10 @@
+use crate::ai_assistant::{AiProviderConfig, AiProviderKind};
 use crate::models::{
     AutoUploadTarget, Category, DownloadTask, DuplicateAction, EngineSettings, GdriveAccountRecord,
     MediaTaskOptions, SegmentSnapshot, SegmentState, SiteProfile, TaskStatus, UpdateChannel,
     UploadRecord, DEFAULT_CONNECTIONS,
 };
+use crate::network_routing::DohProvider;
 use crate::platform::{default_download_dir, dpapi_protect_string, dpapi_unprotect_string};
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
@@ -149,6 +151,19 @@ impl Storage {
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS ai_providers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                api_key TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                redact_secrets INTEGER NOT NULL DEFAULT 1,
+                updated_at_ms INTEGER NOT NULL
+            );
             ",
         )?;
 
@@ -167,6 +182,8 @@ impl Storage {
         let _ = conn.execute("ALTER TABLE tasks ADD COLUMN defender_scan_status TEXT", []);
         let _ = conn.execute("ALTER TABLE tasks ADD COLUMN defender_scan_note TEXT", []);
         let _ = conn.execute("ALTER TABLE tasks ADD COLUMN motw_applied INTEGER", []);
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN proxy_override TEXT", []);
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN mirror_urls_json TEXT", []);
 
         // Crash recovery: transition interrupted active tasks to Paused while preserving exact byte offsets
         conn.execute(
@@ -247,6 +264,12 @@ impl Storage {
             fullscreen_throttle_percent: 20,
             defender_scan_enabled: true,
             motw_enabled: true,
+            proxy_rules: Vec::new(),
+            default_proxy: String::new(),
+            doh_enabled: false,
+            doh_provider: DohProvider::Cloudflare,
+            doh_custom_url: String::new(),
+            prefer_http3: false,
         };
         let serialized = serde_json::to_string(&defaults)?;
         conn.execute(
@@ -282,6 +305,8 @@ impl Storage {
             .auto_upload
             .as_ref()
             .and_then(|opt| serde_json::to_string(opt).ok());
+        let mirror_urls_json: String =
+            serde_json::to_string(&task.mirror_urls).unwrap_or_else(|_| "[]".to_string());
 
         tx.execute(
             "
@@ -296,7 +321,8 @@ impl Storage {
                 error_message, created_at_ms, completed_at_ms, media_options_json,
                 auto_upload_json, auto_upload_status, auto_upload_note,
                 expected_hash, computed_hash, hash_verified, hash_algorithm, network_interrupted,
-                defender_scan_status, defender_scan_note, motw_applied
+                defender_scan_status, defender_scan_note, motw_applied,
+                proxy_override, mirror_urls_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12,
@@ -308,7 +334,8 @@ impl Storage {
                 ?27, ?28, ?29, ?30,
                 ?31, ?32, ?33,
                 ?34, ?35, ?36, ?37, ?38,
-                ?39, ?40, ?41
+                ?39, ?40, ?41,
+                ?42, ?43
             )
             ON CONFLICT(id) DO UPDATE SET
                 url = excluded.url,
@@ -349,7 +376,9 @@ impl Storage {
                 network_interrupted = excluded.network_interrupted,
                 defender_scan_status = excluded.defender_scan_status,
                 defender_scan_note = excluded.defender_scan_note,
-                motw_applied = excluded.motw_applied
+                motw_applied = excluded.motw_applied,
+                proxy_override = excluded.proxy_override,
+                mirror_urls_json = excluded.mirror_urls_json
             ",
             params![
                 task.id,
@@ -393,6 +422,8 @@ impl Storage {
                 task.defender_scan_status,
                 task.defender_scan_note,
                 motw_applied_int,
+                task.proxy_override,
+                mirror_urls_json,
             ],
         )?;
 
@@ -481,7 +512,8 @@ impl Storage {
                 error_message, created_at_ms, completed_at_ms, media_options_json,
                 auto_upload_json, auto_upload_status, auto_upload_note,
                 expected_hash, computed_hash, hash_verified, hash_algorithm, network_interrupted,
-                defender_scan_status, defender_scan_note, motw_applied
+                defender_scan_status, defender_scan_note, motw_applied,
+                proxy_override, mirror_urls_json
              FROM tasks ORDER BY created_at_ms DESC",
         )?;
 
@@ -499,6 +531,10 @@ impl Storage {
                 auto_upload_json.and_then(|s| serde_json::from_str(&s).ok());
             let hash_ver: Option<i32> = row.get(35)?;
             let motw_int: Option<i32> = row.get(40)?;
+            let mirror_json: Option<String> = row.get(42)?;
+            let mirror_urls: Vec<String> = mirror_json
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
 
             Ok(DownloadTask {
                 id,
@@ -546,6 +582,8 @@ impl Storage {
                 defender_scan_status: row.get(38)?,
                 defender_scan_note: row.get(39)?,
                 motw_applied: motw_int.map(|v| v != 0),
+                proxy_override: row.get(41)?,
+                mirror_urls,
             })
         })?;
 
@@ -1027,6 +1065,126 @@ impl Storage {
         }
         self.get_active_gdrive_account()
     }
+
+    pub fn list_ai_providers(&self) -> Result<Vec<AiProviderConfig>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, provider, base_url, api_key, model, enabled, is_active, redact_secrets, updated_at_ms
+             FROM ai_providers
+             ORDER BY is_active DESC, updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let enc_key: String = row.get(4)?;
+            let raw_key = if enc_key.trim().is_empty() {
+                String::new()
+            } else {
+                dpapi_unprotect_string(&enc_key)
+            };
+            Ok(AiProviderConfig {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                provider: AiProviderKind::from_db(&row.get::<_, String>(2)?),
+                base_url: row.get(3)?,
+                api_key: raw_key,
+                model: row.get(5)?,
+                enabled: row.get::<_, i32>(6)? != 0,
+                is_active: row.get::<_, i32>(7)? != 0,
+                redact_secrets: row.get::<_, i32>(8)? != 0,
+                updated_at_ms: row.get::<_, i64>(9)?.max(0) as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_active_ai_provider(&self) -> Result<Option<AiProviderConfig>> {
+        let list = self.list_ai_providers()?;
+        Ok(list
+            .iter()
+            .find(|p| p.enabled && p.is_active)
+            .cloned()
+            .or_else(|| list.into_iter().find(|p| p.enabled)))
+    }
+
+    pub fn upsert_ai_provider(&self, mut cfg: AiProviderConfig) -> Result<AiProviderConfig> {
+        let now = crate::coordinator::now_ms();
+        if cfg.id.trim().is_empty() {
+            cfg.id = uuid::Uuid::new_v4().to_string();
+        } else {
+            cfg.id = cfg.id.trim().to_string();
+        }
+        cfg.updated_at_ms = now;
+        if cfg.base_url.trim().is_empty() {
+            cfg.base_url = cfg.provider.default_base_url().to_string();
+        }
+        if cfg.model.trim().is_empty() {
+            cfg.model = cfg.provider.default_model().to_string();
+        }
+
+        let enc_key = if cfg.api_key.trim().is_empty() {
+            String::new()
+        } else {
+            dpapi_protect_string(cfg.api_key.trim())
+        };
+
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        if cfg.is_active {
+            tx.execute("UPDATE ai_providers SET is_active = 0", [])?;
+        }
+        tx.execute(
+            "INSERT INTO ai_providers (
+                id, name, provider, base_url, api_key, model, enabled, is_active, redact_secrets, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                provider = excluded.provider,
+                base_url = excluded.base_url,
+                api_key = CASE WHEN excluded.api_key = '' THEN ai_providers.api_key ELSE excluded.api_key END,
+                model = excluded.model,
+                enabled = excluded.enabled,
+                is_active = excluded.is_active,
+                redact_secrets = excluded.redact_secrets,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                cfg.id,
+                cfg.name,
+                cfg.provider.as_db(),
+                cfg.base_url,
+                enc_key,
+                cfg.model,
+                cfg.enabled as i32,
+                cfg.is_active as i32,
+                cfg.redact_secrets as i32,
+                cfg.updated_at_ms as i64,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(cfg)
+    }
+
+    pub fn delete_ai_provider(&self, id: &str) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM ai_providers WHERE id = ?1", params![id])?;
+        let active_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM ai_providers WHERE is_active = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        if active_count == 0 {
+            tx.execute(
+                "UPDATE ai_providers SET is_active = 1
+                 WHERE id = (SELECT id FROM ai_providers WHERE enabled = 1 ORDER BY updated_at_ms DESC LIMIT 1)",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1146,6 +1304,57 @@ mod tests {
         assert!(fallback.is_active);
 
         assert!(st.delete_gdrive_account("acc_2")?.is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn test_ai_providers_dpapi_crud() -> Result<()> {
+        let tmp = std::env::temp_dir().join(format!("fluxget_ai_{}", uuid::Uuid::new_v4()));
+        let db = tmp.join("fluxget.sqlite3");
+        let st = Storage::open(&db)?;
+
+        let p1 = st.upsert_ai_provider(AiProviderConfig {
+            id: "openai-main".to_string(),
+            name: "OpenAI Main".to_string(),
+            provider: AiProviderKind::Openai,
+            base_url: String::new(),
+            api_key: "sk-secret-111".to_string(),
+            model: String::new(),
+            enabled: true,
+            is_active: true,
+            redact_secrets: true,
+            updated_at_ms: 0,
+        })?;
+        assert_eq!(p1.base_url, "https://api.openai.com/v1");
+        assert_eq!(p1.model, "gpt-4o-mini");
+
+        let p2 = st.upsert_ai_provider(AiProviderConfig {
+            id: "ollama-local".to_string(),
+            name: "Ollama".to_string(),
+            provider: AiProviderKind::Ollama,
+            base_url: "http://127.0.0.1:11434".to_string(),
+            api_key: String::new(),
+            model: "qwen2.5:7b".to_string(),
+            enabled: true,
+            is_active: true,
+            redact_secrets: true,
+            updated_at_ms: 0,
+        })?;
+        assert_eq!(p2.id, "ollama-local");
+
+        let list = st.list_ai_providers()?;
+        assert_eq!(list.len(), 2);
+        let active = st.get_active_ai_provider()?.unwrap();
+        assert_eq!(active.id, "ollama-local");
+
+        let loaded_p1 = list.into_iter().find(|p| p.id == "openai-main").unwrap();
+        assert_eq!(loaded_p1.api_key, "sk-secret-111");
+        assert!(!loaded_p1.is_active);
+
+        st.delete_ai_provider("ollama-local")?;
+        assert_eq!(st.get_active_ai_provider()?.unwrap().id, "openai-main");
+
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(())
     }

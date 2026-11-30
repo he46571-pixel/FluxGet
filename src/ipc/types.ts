@@ -92,6 +92,8 @@ export interface DownloadTask {
   autoUpload?: AutoUploadTarget | null;
   autoUploadStatus?: string | null;
   autoUploadNote?: string | null;
+  proxyOverride?: string | null;
+  mirrorUrls?: string[];
 }
 
 export interface AutoUploadTarget {
@@ -203,6 +205,8 @@ export interface TaskDetailSnapshot {
 export interface ProbeRequest {
   url: string;
   headers?: Record<string, string>;
+  proxyOverride?: string | null;
+  mirrorUrls?: string[];
 }
 
 export interface ProbeResult {
@@ -233,6 +237,8 @@ export interface AddTaskRequest {
   expectedHash?: string;
   startImmediately?: boolean;
   autoUpload?: AutoUploadTarget | null;
+  proxyOverride?: string | null;
+  mirrorUrls?: string[];
 }
 
 export interface TaskTuningUpdate {
@@ -357,6 +363,12 @@ export interface EngineSettings {
   fullscreenThrottlePercent?: number;
   defenderScanEnabled?: boolean;
   motwEnabled?: boolean;
+  proxyRules?: ProxyRule[];
+  defaultProxy?: string;
+  dohEnabled?: boolean;
+  dohProvider?: DohProvider;
+  dohCustomUrl?: string;
+  preferHttp3?: boolean;
 }
 
 export interface FileHashesResult {
@@ -377,6 +389,7 @@ export interface PlatformInfo {
   sparseIoStrategy: string;
   systemProxy: string | null;
   bridgePort: number;
+  http3Supported?: boolean;
 }
 
 export interface TelemetrySnapshot {
@@ -764,4 +777,137 @@ export interface ArchivePreviewResult {
   entries: ArchiveEntryItem[];
   warnings: ArchiveSecurityWarning[];
   riskLevel: 'safe' | 'caution' | 'danger' | string;
+}
+
+export type DohProvider = 'cloudflare' | 'google' | 'custom';
+
+export interface ProxyRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  domainPattern: string;
+  proxyUrl: string;
+  note?: string;
+}
+
+export interface MirrorCandidateInfo {
+  url: string;
+  domain: string;
+  reachable: boolean;
+  supportsRange: boolean;
+  totalBytes?: number | null;
+  etag?: string | null;
+  matchesPrimary: boolean;
+  latencyMs: number;
+  error?: string | null;
+}
+
+export interface MirrorProbeResult {
+  primary: ProbeResult;
+  mirrors: MirrorCandidateInfo[];
+}
+
+export type AiProviderKind = 'openai' | 'gemini' | 'claude' | 'ollama' | 'custom';
+
+export interface AiProviderConfig {
+  id: string;
+  name: string;
+  provider: AiProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  enabled: boolean;
+  isActive: boolean;
+  redactSecrets: boolean;
+  updatedAtMs: number;
+}
+
+export interface AiSuggestedFix {
+  action:
+    | 'set_max_connections'
+    | 'enable_gradual_ramp_up'
+    | 'set_proxy'
+    | 'update_headers'
+    | 'enable_insecure_tls'
+    | 'retry_task'
+    | string;
+  label: string;
+  description: string;
+  maxConnections?: number | null;
+  proxyOverride?: string | null;
+  headers?: Record<string, string>;
+}
+
+export interface AiDiagnosisResult {
+  taskId: string;
+  usedAi: boolean;
+  summary: string;
+  rootCause: string;
+  redactedLogPreview: string;
+  suggestedFixes: AiSuggestedFix[];
+}
+
+export interface AiCommandAction {
+  action:
+    | 'pause_all'
+    | 'resume_all'
+    | 'retry_failed'
+    | 'set_global_speed_limit'
+    | 'set_failed_max_connections'
+    | 'filter_tasks'
+    | 'open_modal'
+    | 'add_task'
+    | 'clean_filename'
+    | string;
+  summary: string;
+  speedLimitBps?: number | null;
+  maxConnections?: number | null;
+  filterStatus?: string | null;
+  searchQuery?: string | null;
+  modalName?: string | null;
+  url?: string | null;
+  executed: boolean;
+}
+
+export interface CleanedFilenameResult {
+  originalFilename: string;
+  suggestedFilename: string;
+  suggestedCategory: Category;
+  usedAi: boolean;
+  reason: string;
+}
+
+export interface AiConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface ModelHubFileItem {
+  name: string;
+  path: string;
+  ext: string;
+  size: number;
+  downloadUrl: string;
+  sha256?: string | null;
+  isModelWeight?: boolean;
+  quantTag?: string | null;
+}
+
+export interface ModelHubInspectResult {
+  provider: 'github' | 'huggingface' | string;
+  repoId: string;
+  revisionOrTag: string;
+  title: string;
+  sourceUrl: string;
+  notes: string;
+  files: ModelHubFileItem[];
+}
+
+export interface ModelHubEnqueueRequest {
+  items: ModelHubFileItem[];
+  saveDir?: string | null;
+  maxConnections?: number | null;
+  proxyOverride?: string | null;
+  startImmediately: boolean;
 }

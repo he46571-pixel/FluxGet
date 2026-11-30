@@ -12,12 +12,15 @@ import {
   FileText,
   Film,
   FolderOpen,
+  GitBranch,
+  Globe,
   Music,
   Pause,
   Play,
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Stethoscope,
   Trash2,
   Video,
   Wrench,
@@ -149,6 +152,19 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
                 )}
                 {task.dynamicSplitsCount > 0 && (
                   <span className="badge">動態切分 ×{task.dynamicSplitsCount}</span>
+                )}
+                {task.proxyOverride && (
+                  <span className="badge mono" title={`單任務代理覆寫：${task.proxyOverride}`}>
+                    <Globe size={10} /> {task.proxyOverride}
+                  </span>
+                )}
+                {task.mirrorUrls && task.mirrorUrls.length > 0 && (
+                  <span
+                    className="badge badge-accent"
+                    title={`啟用 ${task.mirrorUrls.length} 個備援鏡像節點`}
+                  >
+                    <GitBranch size={10} /> {task.mirrorUrls.length} 鏡像
+                  </span>
                 )}
                 {task.antiBanTriggered && (
                   <span className="badge badge-warning" title={task.antiBanNote ?? ''}>
@@ -382,8 +398,29 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
 
         {task.errorMessage && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <div style={{ fontSize: '11.5px', color: 'var(--status-danger)' }}>
-              錯誤原因：{task.errorMessage}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span style={{ fontSize: '11.5px', color: 'var(--status-danger)' }}>
+                錯誤原因：{task.errorMessage}
+              </span>
+              {task.status === 'error' && parseBtUnifiedId(task.id) === null && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: '24px', padding: '0 8px', fontSize: '11px', flexShrink: 0 }}
+                  onClick={() => useDownloadStore.getState().openAiDoctor(task.id)}
+                >
+                  <Stethoscope size={11} /> AI 網路醫生
+                </button>
+              )}
             </div>
             {errorAdvice && (
               <div

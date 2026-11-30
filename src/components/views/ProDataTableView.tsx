@@ -13,10 +13,13 @@ import {
   Cloud,
   ExternalLink,
   FolderOpen,
+  GitBranch,
+  Globe,
   Pause,
   Play,
   ShieldAlert,
   ShieldCheck,
+  Stethoscope,
   Trash2,
   Video,
   Wrench,
@@ -54,6 +57,7 @@ export const ProDataTableView: React.FC<ProDataTableViewProps> = ({ tasks }) => 
   const openRefreshUrlModal = useDownloadStore((s) => s.openRefreshUrlModal);
   const setWebdavOpen = useDownloadStore((s) => s.setWebdavOpen);
   const setSettingsModalOpen = useDownloadStore((s) => s.setSettingsModalOpen);
+  const openAiDoctor = useDownloadStore((s) => s.openAiDoctor);
 
   const [sorting, setSorting] = useState<SortingState>([]);
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
@@ -119,6 +123,16 @@ export const ProDataTableView: React.FC<ProDataTableViewProps> = ({ tasks }) => 
               {t.antiBanTriggered && (
                 <span title={t.antiBanNote ?? '防封鎖保護'}>
                   <ShieldAlert size={13} style={{ color: 'var(--status-warning)', flexShrink: 0 }} />
+                </span>
+              )}
+              {t.proxyOverride && (
+                <span title={`代理覆寫：${t.proxyOverride}`}>
+                  <Globe size={12} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
+                </span>
+              )}
+              {t.mirrorUrls && t.mirrorUrls.length > 0 && (
+                <span title={`多源鏡像 (${t.mirrorUrls.length})`}>
+                  <GitBranch size={12} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
                 </span>
               )}
             </div>
@@ -436,6 +450,17 @@ export const ProDataTableView: React.FC<ProDataTableViewProps> = ({ tasks }) => 
                   <Play size={13} />
                 </button>
               ) : null}
+              {t.status === 'error' && parseBtUnifiedId(t.id) === null && (
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost"
+                  style={{ width: '24px', height: '24px', color: 'var(--accent-text)' }}
+                  title="AI 網路醫生：診斷錯誤原因並一鍵修復"
+                  onClick={() => openAiDoctor(t.id)}
+                >
+                  <Stethoscope size={13} />
+                </button>
+              )}
               {t.status === 'error' && (() => {
                 const advice = diagnoseTaskError(t);
                 if (!advice) return null;
