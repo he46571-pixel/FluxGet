@@ -235,6 +235,12 @@ pub struct DownloadTask {
     pub auto_upload_status: Option<String>,
     #[serde(default)]
     pub auto_upload_note: Option<String>,
+    #[serde(default)]
+    pub defender_scan_status: Option<String>,
+    #[serde(default)]
+    pub defender_scan_note: Option<String>,
+    #[serde(default)]
+    pub motw_applied: Option<bool>,
 }
 
 /// Target destination for automatic post-download backup upload.
@@ -516,6 +522,10 @@ fn default_language() -> String {
     "zh-TW".to_string()
 }
 
+fn default_throttle_pct() -> u8 {
+    20
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineSettings {
@@ -586,6 +596,16 @@ pub struct EngineSettings {
     pub auto_resume_on_network_recovery: bool,
     #[serde(default)]
     pub update_channel: UpdateChannel,
+    #[serde(default = "default_true")]
+    pub interactive_toast_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_fullscreen_quiet_mode: bool,
+    #[serde(default = "default_throttle_pct")]
+    pub fullscreen_throttle_percent: u8,
+    #[serde(default = "default_true")]
+    pub defender_scan_enabled: bool,
+    #[serde(default = "default_true")]
+    pub motw_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -723,6 +743,8 @@ pub struct TelemetrySnapshot {
     pub host_pool_active: HashMap<String, usize>,
     pub tasks: Vec<DownloadTask>,
     pub inspected_detail: Option<TaskDetailSnapshot>,
+    #[serde(default)]
+    pub fullscreen_quiet_active: bool,
 }
 
 /// Persistent upload record covering both manual cloud uploads and post-download auto-backups.
@@ -747,6 +769,69 @@ pub struct UploadRecord {
     pub created_at_ms: u64,
     pub completed_at_ms: Option<u64>,
     pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GdriveAccountSummary {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    pub client_id: String,
+    #[serde(default)]
+    pub storage_limit: Option<u64>,
+    #[serde(default)]
+    pub storage_usage: Option<u64>,
+    pub is_active: bool,
+    pub expires_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GdriveAccountRecord {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at_ms: u64,
+    pub storage_limit: Option<u64>,
+    pub storage_usage: Option<u64>,
+    pub is_active: bool,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl From<&GdriveAccountRecord> for GdriveAccountSummary {
+    fn from(r: &GdriveAccountRecord) -> Self {
+        Self {
+            id: r.id.clone(),
+            email: r.email.clone(),
+            display_name: r.display_name.clone(),
+            client_id: r.client_id.clone(),
+            storage_limit: r.storage_limit,
+            storage_usage: r.storage_usage,
+            is_active: r.is_active,
+            expires_at_ms: r.expires_at_ms,
+            updated_at_ms: r.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudExplorerTarget {
+    pub key: String,
+    pub target_kind: crate::remote_browse::RemoteTargetKind,
+    pub profile_id: String,
+    pub label: String,
+    pub sublabel: String,
+    pub default_path: String,
+    pub connected: bool,
+    #[serde(default)]
+    pub is_active: bool,
 }
 
 /// Computes smart connection recommendation (1..=64) based on file size and user cap.

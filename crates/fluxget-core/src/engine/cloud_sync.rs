@@ -1,22 +1,61 @@
 use super::task_lifecycle::describe_auto_upload_target;
 use super::DownloadEngine;
+use crate::cloud_transfer::{
+    start_cloud_transfer_job, CloudTransferContext, CloudTransferProgress, CloudTransferRequest,
+};
 use crate::coordinator::{now_ms, ManagedTask};
 use crate::gdrive::{
     self, gdrive_export_url, is_google_workspace_doc, resolve_gdrive_export_target,
     GdriveFileItem, GdriveStatus,
 };
-use crate::models::{AddTaskRequest, BatchUploadResult, DownloadTask, LogLevel, TaskStatus, UploadRecord};
+use crate::models::{
+    AddTaskRequest, BatchUploadResult, CloudExplorerTarget, DownloadTask, GdriveAccountSummary,
+    LogLevel, TaskStatus, UploadRecord,
+};
 use crate::platform::sanitize_windows_filename;
 use crate::probe::build_http_client_with_tls;
 use crate::rclone::RcloneDriveStatus;
+use crate::remote_browse::{RemoteMatchMode, RemoteSearchScope, RemoteTargetKind};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::sync::broadcast;
 
 impl DownloadEngine {
     pub fn gdrive_status(&self) -> GdriveStatus {
-        gdrive::get_status(&self.data_dir)
+        gdrive::get_status_with_storage(&self.data_dir, &self.deps.storage)
+    }
+
+    pub fn gdrive_list_accounts(&self) -> Result<Vec<GdriveAccountSummary>> {
+        gdrive::migrate_legacy_gdrive_if_needed(&self.data_dir, &self.deps.storage);
+        let accounts = self.deps.storage.list_gdrive_accounts()?;
+        Ok(accounts.iter().map(GdriveAccountSummary::from).collect())
+    }
+
+    pub fn gdrive_switch_account(&self, account_id: &str) -> Result<GdriveStatus> {
+        gdrive::migrate_legacy_gdrive_if_needed(&self.data_dir, &self.deps.storage);
+        let active = self.deps.storage.set_active_gdrive_account(account_id)?;
+        gdrive::mirror_active_account_to_session(&self.data_dir, Some(&active));
+        let _ = self.deps.storage.invalidate_remote_cache("gdrive", None);
+        Ok(gdrive::get_status_with_storage(
+            &self.data_dir,
+            &self.deps.storage,
+        ))
+    }
+
+    pub fn gdrive_remove_account(&self, account_id: &str) -> Result<GdriveStatus> {
+        gdrive::migrate_legacy_gdrive_if_needed(&self.data_dir, &self.deps.storage);
+        let remaining_active = self.deps.storage.delete_gdrive_account(account_id)?;
+        gdrive::mirror_active_account_to_session(&self.data_dir, remaining_active.as_ref());
+        if remaining_active.is_none() {
+            let _ = gdrive::clear_session(&self.data_dir);
+        }
+        let _ = self.deps.storage.invalidate_remote_cache("gdrive", None);
+        Ok(gdrive::get_status_with_storage(
+            &self.data_dir,
+            &self.deps.storage,
+        ))
     }
 
     pub async fn gdrive_login(
@@ -25,14 +64,28 @@ impl DownloadEngine {
         client_secret: Option<String>,
     ) -> Result<GdriveStatus> {
         let proxy = self.platform_info().system_proxy;
-        gdrive::start_oauth_pkce_login(&self.data_dir, client_id, client_secret, proxy.as_deref())
-            .await
+        gdrive::start_oauth_pkce_login_with_storage(
+            &self.data_dir,
+            &self.deps.storage,
+            client_id,
+            client_secret,
+            proxy.as_deref(),
+        )
+        .await
     }
 
     pub fn gdrive_logout(&self) -> Result<GdriveStatus> {
+        if let Ok(accounts) = self.deps.storage.list_gdrive_accounts() {
+            for acc in accounts {
+                let _ = self.deps.storage.delete_gdrive_account(&acc.id);
+            }
+        }
         gdrive::clear_session(&self.data_dir)?;
         let _ = self.deps.storage.invalidate_remote_cache("gdrive", None);
-        Ok(gdrive::get_status(&self.data_dir))
+        Ok(gdrive::get_status_with_storage(
+            &self.data_dir,
+            &self.deps.storage,
+        ))
     }
 
     pub async fn gdrive_expand_folder(
@@ -49,7 +102,21 @@ impl DownloadEngine {
         search: Option<&str>,
     ) -> Result<Vec<GdriveFileItem>> {
         let proxy = self.platform_info().system_proxy;
-        gdrive::list_gdrive_files(&self.data_dir, folder_id, search, proxy.as_deref()).await
+        let (items, _) = gdrive::list_gdrive_files_paged_for_account(
+            &self.data_dir,
+            Some(&self.deps.storage),
+            None,
+            folder_id,
+            search,
+            RemoteSearchScope::CurrentDir,
+            RemoteMatchMode::Contains,
+            "folder,name_natural",
+            None,
+            Some(200),
+            proxy.as_deref(),
+        )
+        .await?;
+        Ok(items)
     }
 
     pub async fn gdrive_download_file(
@@ -58,10 +125,25 @@ impl DownloadEngine {
         max_connections: Option<u8>,
         save_dir: Option<String>,
         export_format: Option<String>,
+        account_id: Option<String>,
     ) -> Result<DownloadTask> {
         let proxy = self.platform_info().system_proxy;
-        let token = gdrive::ensure_fresh_access_token(&self.data_dir, proxy.as_deref()).await?;
-        let meta = gdrive::get_gdrive_file_meta(&self.data_dir, file_id, proxy.as_deref()).await?;
+        let acc_ref = account_id.as_deref();
+        let (token, _) = gdrive::ensure_fresh_access_token_for_account(
+            &self.data_dir,
+            Some(&self.deps.storage),
+            acc_ref,
+            proxy.as_deref(),
+        )
+        .await?;
+        let meta = gdrive::get_gdrive_file_meta_for_account(
+            &self.data_dir,
+            Some(&self.deps.storage),
+            acc_ref,
+            file_id,
+            proxy.as_deref(),
+        )
+        .await?;
         if meta.is_folder {
             anyhow::bail!("請先進入資料夾後選取檔案下載");
         }
@@ -122,6 +204,7 @@ impl DownloadEngine {
         &self,
         task_id: &str,
         folder_id: Option<&str>,
+        account_id: Option<&str>,
     ) -> Result<GdriveFileItem> {
         let (local_path, filename) = {
             let task = self.find_task(task_id)?;
@@ -140,7 +223,7 @@ impl DownloadEngine {
             id: uuid::Uuid::new_v4().to_string(),
             source_kind: "manual".to_string(),
             target_kind: "gdrive".to_string(),
-            profile_id: String::new(),
+            profile_id: account_id.unwrap_or("").to_string(),
             target_label: "Google Drive API".to_string(),
             remote_dir: folder_id.unwrap_or("root").to_string(),
             local_path: local_path.to_string_lossy().to_string(),
@@ -154,8 +237,10 @@ impl DownloadEngine {
             task_id: Some(task_id.to_string()),
         };
         self.upsert_upload_record(rec.clone());
-        match gdrive::upload_file_to_gdrive(
+        match gdrive::upload_file_to_gdrive_for_account(
             &self.data_dir,
+            Some(&self.deps.storage),
+            account_id,
             &local_path,
             &filename,
             folder_id,
@@ -187,6 +272,7 @@ impl DownloadEngine {
         local_paths: Vec<String>,
         concurrency: usize,
         overwrite: bool,
+        account_id: Option<String>,
     ) -> Result<BatchUploadResult> {
         let proxy = self.platform_info().system_proxy;
         let (disp_name, total_sz) = summarize_local_paths(&local_paths);
@@ -194,7 +280,7 @@ impl DownloadEngine {
             id: uuid::Uuid::new_v4().to_string(),
             source_kind: "manual".to_string(),
             target_kind: "gdrive".to_string(),
-            profile_id: String::new(),
+            profile_id: account_id.clone().unwrap_or_default(),
             target_label: "Google Drive API".to_string(),
             remote_dir: folder_id.clone().unwrap_or_else(|| "root".to_string()),
             local_path: local_paths.join("|"),
@@ -208,8 +294,10 @@ impl DownloadEngine {
             task_id: None,
         };
         self.upsert_upload_record(rec.clone());
-        match crate::gdrive::upload_paths_to_gdrive(
+        match crate::gdrive::upload_paths_to_gdrive_for_account(
             &self.data_dir,
+            Some(&self.deps.storage),
+            account_id.as_deref(),
             &local_paths,
             folder_id.as_deref(),
             concurrency,
@@ -539,21 +627,46 @@ impl DownloadEngine {
             }));
         }
 
-        let gd = crate::gdrive::get_status(&self.data_dir);
+        let gd = crate::gdrive::get_status_with_storage(&self.data_dir, &self.deps.storage);
         if gd.signed_in {
-            let acct = gd
-                .email
-                .clone()
-                .or(gd.display_name.clone())
-                .unwrap_or_else(|| "已登入 Google 帳號".to_string());
-            targets.push(serde_json::json!({
-                "key": "gdrive",
-                "kind": "gdrive",
-                "label": format!("Google Drive API ({acct})"),
-                "sub": "即時瀏覽我的雲端硬碟 / 與我共用資料夾",
-                "profileId": "",
-                "defaultDir": "",
-            }));
+            if gd.accounts.is_empty() {
+                let acct = gd
+                    .email
+                    .clone()
+                    .or(gd.display_name.clone())
+                    .unwrap_or_else(|| "已登入 Google 帳號".to_string());
+                targets.push(serde_json::json!({
+                    "key": "gdrive",
+                    "kind": "gdrive",
+                    "label": format!("Google Drive API ({acct})"),
+                    "sub": "即時瀏覽我的雲端硬碟 / 與我共用資料夾",
+                    "profileId": "",
+                    "defaultDir": "",
+                }));
+            } else {
+                for acc in &gd.accounts {
+                    let acct_label = if !acc.display_name.trim().is_empty() {
+                        acc.display_name.trim().to_string()
+                    } else if !acc.email.trim().is_empty() {
+                        acc.email.trim().to_string()
+                    } else {
+                        "已登入 Google 帳號".to_string()
+                    };
+                    let key = if acc.is_active {
+                        "gdrive".to_string()
+                    } else {
+                        format!("gdrive:{}", acc.id)
+                    };
+                    targets.push(serde_json::json!({
+                        "key": key,
+                        "kind": "gdrive",
+                        "label": format!("Google Drive API ({acct_label})"),
+                        "sub": acc.email,
+                        "profileId": acc.id,
+                        "defaultDir": "",
+                    }));
+                }
+            }
         }
 
         let mut smb_paths_seen = std::collections::HashSet::new();
@@ -687,7 +800,8 @@ impl DownloadEngine {
             }));
         }
 
-        if key_trimmed == "gdrive" {
+        if key_trimmed == "gdrive" || key_trimmed.starts_with("gdrive:") {
+            let account_id = key_trimmed.strip_prefix("gdrive:").filter(|s| !s.is_empty());
             let cur_raw = path.trim();
             let cur = if cur_raw.is_empty() || cur_raw == "root" {
                 ""
@@ -696,10 +810,17 @@ impl DownloadEngine {
             };
             let proxy = self.platform_info().system_proxy;
             let folder_arg = if cur.is_empty() { None } else { Some(cur) };
-            let items = crate::gdrive::list_gdrive_files(
+            let (items, _) = crate::gdrive::list_gdrive_files_paged_for_account(
                 &self.data_dir,
+                Some(&self.deps.storage),
+                account_id,
                 folder_arg,
                 None,
+                RemoteSearchScope::CurrentDir,
+                RemoteMatchMode::Contains,
+                "folder,name_natural",
+                None,
+                Some(200),
                 proxy.as_deref(),
             )
             .await?;
@@ -857,7 +978,8 @@ impl DownloadEngine {
             let _ = self.deps.storage.invalidate_remote_cache("webdav", Some(pid));
             return Ok(new_rel);
         }
-        if key_trimmed == "gdrive" {
+        if key_trimmed == "gdrive" || key_trimmed.starts_with("gdrive:") {
+            let account_id = key_trimmed.strip_prefix("gdrive:").filter(|s| !s.is_empty());
             let proxy = self.platform_info().system_proxy;
             let parent = if parent_path.trim().is_empty() {
                 "root"
@@ -865,10 +987,15 @@ impl DownloadEngine {
                 parent_path.trim()
             };
             let spec = format!("{parent}|{name_clean}");
-            let created_id =
-                crate::gdrive::resolve_gdrive_folder_spec(&self.data_dir, Some(&spec), proxy.as_deref())
-                    .await?
-                    .unwrap_or_default();
+            let created_id = crate::gdrive::resolve_gdrive_folder_spec_for_account(
+                &self.data_dir,
+                Some(&self.deps.storage),
+                account_id,
+                Some(&spec),
+                proxy.as_deref(),
+            )
+            .await?
+            .unwrap_or_default();
             let _ = self.deps.storage.invalidate_remote_cache("gdrive", None);
             return Ok(created_id);
         }
@@ -941,7 +1068,11 @@ impl DownloadEngine {
                 } else {
                     Some(rec.remote_dir.clone())
                 };
-                let _ = self.gdrive_upload_paths(fid, paths, 4, true).await?;
+                let acc_id = (!rec.profile_id.trim().is_empty())
+                    .then(|| rec.profile_id.trim().to_string());
+                let _ = self
+                    .gdrive_upload_paths(fid, paths, 4, true, acc_id)
+                    .await?;
                 Ok(())
             }
             "smb" => {
@@ -1118,16 +1249,22 @@ impl DownloadEngine {
             }
             "gdrive" => {
                 let proxy = self.platform_info().system_proxy;
-                match crate::gdrive::resolve_gdrive_folder_spec(
+                let account_id = (!target.profile_id.trim().is_empty())
+                    .then_some(target.profile_id.trim());
+                match crate::gdrive::resolve_gdrive_folder_spec_for_account(
                     &self.data_dir,
+                    Some(&self.deps.storage),
+                    account_id,
                     Some(target.remote_dir.trim()),
                     proxy.as_deref(),
                 )
                 .await
                 {
                     Ok(resolved_folder) => {
-                        match crate::gdrive::upload_file_to_gdrive(
+                        match crate::gdrive::upload_file_to_gdrive_for_account(
                             &self.data_dir,
+                            Some(&self.deps.storage),
+                            account_id,
                             full_path,
                             &filename,
                             resolved_folder.as_deref(),
@@ -1239,6 +1376,163 @@ impl DownloadEngine {
                 self.upsert_upload_record(upload_rec);
             }
         }
+    }
+
+    pub fn list_cloud_targets(&self) -> Vec<CloudExplorerTarget> {
+        let settings = self.deps.settings.read().clone();
+        let mut out = Vec::new();
+
+        let gd = gdrive::get_status_with_storage(&self.data_dir, &self.deps.storage);
+        if gd.accounts.is_empty() {
+            if gd.signed_in {
+                let acct = gd
+                    .email
+                    .clone()
+                    .or(gd.display_name.clone())
+                    .unwrap_or_else(|| "Google Drive".to_string());
+                out.push(CloudExplorerTarget {
+                    key: "gdrive".to_string(),
+                    target_kind: RemoteTargetKind::Gdrive,
+                    profile_id: String::new(),
+                    label: format!("Google Drive ({acct})"),
+                    sublabel: gd.email.unwrap_or_else(|| "我的雲端硬碟".to_string()),
+                    default_path: String::new(),
+                    connected: true,
+                    is_active: true,
+                });
+            }
+        } else {
+            for acc in gd.accounts {
+                let display = if !acc.display_name.trim().is_empty() {
+                    acc.display_name.trim().to_string()
+                } else if !acc.email.trim().is_empty() {
+                    acc.email.trim().to_string()
+                } else {
+                    acc.id.clone()
+                };
+                out.push(CloudExplorerTarget {
+                    key: format!("gdrive:{}", acc.id),
+                    target_kind: RemoteTargetKind::Gdrive,
+                    profile_id: acc.id,
+                    label: format!("Google Drive ({display})"),
+                    sublabel: acc.email,
+                    default_path: String::new(),
+                    connected: true,
+                    is_active: acc.is_active,
+                });
+            }
+        }
+
+        let rclone_status = self.rclone.status();
+        let webdav_profiles = self.webdav_list_profiles();
+        for p in &webdav_profiles {
+            if p.id.starts_with("rclone-gdrive-") && !rclone_status.authorized {
+                continue;
+            }
+            if p.base_url.trim().is_empty() {
+                continue;
+            }
+            let (label, sublabel) = if p.id == crate::rclone::PROFILE_ID_MYDRIVE {
+                (
+                    "Google 雲端 · 我的雲端硬碟 (Rclone)".to_string(),
+                    "免建 GCP · 內建 WebDAV 橋接".to_string(),
+                )
+            } else if p.id == crate::rclone::PROFILE_ID_SHARED {
+                (
+                    "Google 雲端 · 共用雲端硬碟 (Rclone)".to_string(),
+                    "免建 GCP · 內建 WebDAV 橋接".to_string(),
+                )
+            } else if p.name.trim().is_empty() {
+                (p.base_url.trim().to_string(), p.base_url.clone())
+            } else {
+                (format!("WebDAV ({})", p.name.trim()), p.base_url.clone())
+            };
+            out.push(CloudExplorerTarget {
+                key: format!("webdav:{}", p.id),
+                target_kind: RemoteTargetKind::Webdav,
+                profile_id: p.id.clone(),
+                label,
+                sublabel,
+                default_path: "/".to_string(),
+                connected: true,
+                is_active: false,
+            });
+        }
+
+        for s in &settings.smb_profiles {
+            if s.path.trim().is_empty() {
+                continue;
+            }
+            let label = if s.name.trim().is_empty() {
+                format!("SMB ({})", s.path.trim())
+            } else {
+                format!("SMB ({})", s.name.trim())
+            };
+            out.push(CloudExplorerTarget {
+                key: format!("smb:{}", s.id),
+                target_kind: RemoteTargetKind::Smb,
+                profile_id: s.id.clone(),
+                label,
+                sublabel: s.path.clone(),
+                default_path: s.path.clone(),
+                connected: Path::new(s.path.trim()).exists(),
+                is_active: false,
+            });
+        }
+
+        out.push(CloudExplorerTarget {
+            key: "local:default".to_string(),
+            target_kind: RemoteTargetKind::Local,
+            profile_id: String::new(),
+            label: "本機預設下載空間".to_string(),
+            sublabel: settings.default_save_dir.clone(),
+            default_path: settings.default_save_dir,
+            connected: true,
+            is_active: false,
+        });
+
+        out
+    }
+
+    fn cloud_transfer_ctx(&self) -> CloudTransferContext {
+        CloudTransferContext {
+            data_dir: self.data_dir.clone(),
+            storage: self.deps.storage.clone(),
+            rclone: self.rclone.clone(),
+            system_proxy: self.platform_info().system_proxy,
+            records: self.cloud_transfer_records.clone(),
+            cancel_tokens: self.cloud_transfer_cancels.clone(),
+            progress_tx: self.cloud_transfer_tx.clone(),
+        }
+    }
+
+    pub fn subscribe_cloud_transfer(&self) -> broadcast::Receiver<CloudTransferProgress> {
+        self.cloud_transfer_tx.subscribe()
+    }
+
+    pub async fn cloud_transfer_start(
+        &self,
+        req: CloudTransferRequest,
+    ) -> Result<CloudTransferProgress> {
+        start_cloud_transfer_job(self.cloud_transfer_ctx(), req)
+    }
+
+    pub fn cloud_transfer_list(&self) -> Vec<CloudTransferProgress> {
+        self.cloud_transfer_records.read().clone()
+    }
+
+    pub fn cloud_transfer_cancel(&self, id: &str) -> Result<()> {
+        if let Some(tok) = self.cloud_transfer_cancels.read().get(id).cloned() {
+            tok.cancel();
+            return Ok(());
+        }
+        anyhow::bail!("找不到進行中的雲端串流任務：{id}")
+    }
+
+    pub fn cloud_transfer_clear(&self) -> Result<()> {
+        let mut records = self.cloud_transfer_records.write();
+        records.retain(|r| r.status == "queued" || r.status == "transferring");
+        Ok(())
     }
 
     pub fn rclone_status(&self) -> RcloneDriveStatus {

@@ -428,7 +428,7 @@
     tBtn.className = 'fg-item';
     const tTitle = document.createElement('span');
     tTitle.className = 'fg-item-title';
-    tTitle.textContent = `${iconForTarget(tgt)} ${tgt.label}`;
+    tTitle.textContent = `${iconForTarget(tgt)} ${tgt.label}${tgt.isActive ? ' ★' : ''}`;
     const tSub = document.createElement('span');
     tSub.className = 'fg-item-sub';
     const rawSaved = typeof lastDirs[tgt.key] === 'string' ? lastDirs[tgt.key].trim() : '';

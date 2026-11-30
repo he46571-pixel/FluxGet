@@ -10,7 +10,10 @@ use crate::models::{
     LogLevel, MediaTaskOptions, MediaTaskRequest, ProbeRequest, ProbeResult, TaskStatus,
     TaskTuningUpdate, MAX_CONNECTIONS, MIN_CONNECTIONS,
 };
-use crate::platform::sanitize_windows_filename;
+use crate::platform::{
+    apply_motw_zone_identifier, is_defender_scannable_filename, sanitize_windows_filename,
+    scan_file_with_defender,
+};
 use crate::probe::probe_url;
 use crate::torrent::AddTorrentRequest;
 use anyhow::{Context, Result};
@@ -49,9 +52,16 @@ impl DownloadEngine {
                 } else {
                     s.schedule_peak_limit_bps
                 };
-                if engine.deps.global_limiter.rate_bps() != target_bps {
-                    engine.deps.global_limiter.set_rate_bps(target_bps);
+                let fs_quiet_now = engine.fullscreen_quiet_active.load(Ordering::Acquire);
+                let configured_now = engine.deps.settings.read().global_speed_limit_bps;
+                if configured_now != target_bps {
                     engine.deps.settings.write().global_speed_limit_bps = target_bps;
+                    if !fs_quiet_now {
+                        engine.deps.global_limiter.set_rate_bps(target_bps);
+                    }
+                    engine.mark_dirty();
+                } else if !fs_quiet_now && engine.deps.global_limiter.rate_bps() != target_bps {
+                    engine.deps.global_limiter.set_rate_bps(target_bps);
                     engine.mark_dirty();
                 }
                 if in_window && was_in_window == Some(false) && s.schedule_auto_resume {
@@ -289,6 +299,57 @@ impl DownloadEngine {
                             };
                             if is_done {
                                 let st = deps_clone.settings.read().clone();
+                                if st.motw_enabled {
+                                    let fp = full_path.clone();
+                                    let su = source_url.clone();
+                                    if let Ok(Ok(applied)) = tokio::task::spawn_blocking(move || {
+                                        apply_motw_zone_identifier(&fp, &su)
+                                    })
+                                    .await
+                                    {
+                                        let snap = {
+                                            let mut m = task.meta.write();
+                                            m.motw_applied = Some(applied);
+                                            m.clone()
+                                        };
+                                        let _ = deps_clone.storage.upsert_task_with_segments(&snap);
+                                        engine_for_post.mark_dirty();
+                                    }
+                                }
+                                if st.defender_scan_enabled
+                                    && is_defender_scannable_filename(&filename)
+                                {
+                                    {
+                                        let mut m = task.meta.write();
+                                        m.defender_scan_status = Some("scanning".to_string());
+                                        m.defender_scan_note =
+                                            Some("正在執行 Windows Defender 安全掃描...".to_string());
+                                    }
+                                    engine_for_post.mark_dirty();
+                                    let fp = full_path.clone();
+                                    if let Ok(outcome) = tokio::task::spawn_blocking(move || {
+                                        scan_file_with_defender(&fp)
+                                    })
+                                    .await
+                                    {
+                                        let level = if outcome.status == "threat" {
+                                            LogLevel::Error
+                                        } else if outcome.status == "error" {
+                                            LogLevel::Warn
+                                        } else {
+                                            LogLevel::Info
+                                        };
+                                        task.push_log(level, "Defender", outcome.note.clone());
+                                        let snap = {
+                                            let mut m = task.meta.write();
+                                            m.defender_scan_status = Some(outcome.status);
+                                            m.defender_scan_note = Some(outcome.note);
+                                            m.clone()
+                                        };
+                                        let _ = deps_clone.storage.upsert_task_with_segments(&snap);
+                                        engine_for_post.mark_dirty();
+                                    }
+                                }
                                 if st.auto_extract {
                                     let fp = full_path.clone();
                                     let del = st.auto_extract_delete_archive;
@@ -349,8 +410,14 @@ impl DownloadEngine {
     pub async fn probe(&self, mut req: ProbeRequest) -> Result<ProbeResult> {
         if let Some(folder_id) = crate::gdrive::extract_gdrive_folder_id(&req.url) {
             let proxy = self.platform_info().system_proxy;
-            let folder_name = if gdrive::load_session(&self.data_dir).is_some() {
-                gdrive::get_gdrive_file_meta(&self.data_dir, &folder_id, proxy.as_deref())
+            let folder_name = if gdrive::get_status_with_storage(&self.data_dir, &self.deps.storage).signed_in {
+                gdrive::get_gdrive_file_meta_for_account(
+                    &self.data_dir,
+                    Some(&self.deps.storage),
+                    None,
+                    &folder_id,
+                    proxy.as_deref(),
+                )
                     .await
                     .ok()
                     .map(|m| m.name)
@@ -378,10 +445,16 @@ impl DownloadEngine {
         }
 
         if let Some(file_id) = crate::gdrive::extract_gdrive_file_id_from_url(&req.url) {
-            if gdrive::load_session(&self.data_dir).is_some() {
+            if gdrive::get_status_with_storage(&self.data_dir, &self.deps.storage).signed_in {
                 let proxy = self.platform_info().system_proxy;
-                if let Ok(meta) =
-                    gdrive::get_gdrive_file_meta(&self.data_dir, &file_id, proxy.as_deref()).await
+                if let Ok(meta) = gdrive::get_gdrive_file_meta_for_account(
+                    &self.data_dir,
+                    Some(&self.deps.storage),
+                    None,
+                    &file_id,
+                    proxy.as_deref(),
+                )
+                .await
                 {
                     if !meta.is_folder {
                         let category = Category::from_filename(&meta.name);
@@ -426,15 +499,19 @@ impl DownloadEngine {
 
     pub async fn add_task(&self, mut req: AddTaskRequest) -> Result<DownloadTask> {
         if let Some(file_id) = extract_gdrive_file_id(&req.url) {
-            if gdrive::load_session(&self.data_dir).is_some() {
-                if let Ok(token) = gdrive::ensure_fresh_access_token(
+            if gdrive::get_status_with_storage(&self.data_dir, &self.deps.storage).signed_in {
+                if let Ok((token, resolved_acc)) = gdrive::ensure_fresh_access_token_for_account(
                     &self.data_dir,
+                    Some(&self.deps.storage),
+                    None,
                     self.platform_info().system_proxy.as_deref(),
                 )
                 .await
                 {
-                    if let Ok(meta) = gdrive::get_gdrive_file_meta(
+                    if let Ok(meta) = gdrive::get_gdrive_file_meta_for_account(
                         &self.data_dir,
+                        Some(&self.deps.storage),
+                        resolved_acc.as_deref(),
                         &file_id,
                         self.platform_info().system_proxy.as_deref(),
                     )
@@ -609,6 +686,9 @@ impl DownloadEngine {
                 .as_ref()
                 .map(|t| format!("完成後將上傳：{}", describe_auto_upload_target(t))),
             auto_upload,
+            defender_scan_status: None,
+            defender_scan_note: None,
+            motw_applied: None,
         };
 
         self.deps.storage.upsert_task_with_segments(&task_model)?;
@@ -772,6 +852,9 @@ impl DownloadEngine {
                 .as_ref()
                 .map(|t| format!("完成後將上傳：{}", describe_auto_upload_target(t))),
             auto_upload,
+            defender_scan_status: None,
+            defender_scan_note: None,
+            motw_applied: None,
         };
 
         self.deps.storage.upsert_task_with_segments(&task_model)?;
@@ -1001,6 +1084,54 @@ impl DownloadEngine {
         tokio::task::spawn_blocking(move || compute_file_hashes(&full_path))
             .await
             .context("計算檔案雜湊發生錯誤")?
+    }
+
+    pub async fn scan_task_defender(&self, task_id: &str) -> Result<DownloadTask> {
+        let task = self.find_task(task_id)?;
+        let (status, full_path) = {
+            let m = task.meta.read();
+            (
+                m.status,
+                std::path::PathBuf::from(&m.save_dir).join(&m.filename),
+            )
+        };
+        if status != TaskStatus::Completed {
+            anyhow::bail!("僅支援對已完成的下載任務執行安全掃描");
+        }
+        if !full_path.exists() {
+            anyhow::bail!("找不到待掃描的本機檔案：{}", full_path.display());
+        }
+
+        {
+            let mut m = task.meta.write();
+            m.defender_scan_status = Some("scanning".to_string());
+            m.defender_scan_note = Some("正在執行 Windows Defender 安全掃描...".to_string());
+        }
+        self.mark_dirty();
+
+        let fp = full_path.clone();
+        let outcome = tokio::task::spawn_blocking(move || scan_file_with_defender(&fp))
+            .await
+            .context("Windows Defender 掃描程序異常")?;
+
+        let level = if outcome.status == "threat" {
+            LogLevel::Error
+        } else if outcome.status == "error" {
+            LogLevel::Warn
+        } else {
+            LogLevel::Info
+        };
+        task.push_log(level, "Defender", outcome.note.clone());
+
+        let snap = {
+            let mut m = task.meta.write();
+            m.defender_scan_status = Some(outcome.status);
+            m.defender_scan_note = Some(outcome.note);
+            m.clone()
+        };
+        self.deps.storage.upsert_task_with_segments(&snap)?;
+        self.mark_dirty();
+        Ok(snap)
     }
 }
 

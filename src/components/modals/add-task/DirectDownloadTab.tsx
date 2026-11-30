@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -14,9 +15,11 @@ import {
 } from 'lucide-react';
 import { fluxClient, isMediaPlatformUrl, isTauriRuntime } from '../../../ipc/client';
 import type { Category, GdriveFolderExpandResult, ProbeResult } from '../../../ipc/types';
+import { useDownloadStore } from '../../../stores/useDownloadStore';
 import { categoryLabel, formatBytes } from '../../../utils/format';
 import { AutoUploadSelector } from './AutoUploadSelector';
 import {
+  buildRequestHeaders,
   fallbackParseCommand,
   looksLikeCommandSnippet,
   type AutoUploadFormState,
@@ -114,7 +117,14 @@ export const DirectDownloadTab: React.FC<DirectDownloadTabProps> = ({
   onOpenCloudSafety,
 }) => {
   const inTauri = isTauriRuntime();
+  const openArchivePreview = useDownloadStore((s) => s.openArchivePreview);
   const isDirectMediaHint = isMediaPlatformUrl(url);
+  const trimmedUrl = url.trim();
+  const isZipPreviewCandidate =
+    (trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')) &&
+    (/\.zip(\?|$)/i.test(trimmedUrl) ||
+      (probeInfo?.filename ?? '').toLowerCase().endsWith('.zip') ||
+      filename.trim().toLowerCase().endsWith('.zip'));
   const [parsedCommandHint, setParsedCommandHint] = useState<string | null>(null);
   const [newHeaderKey, setNewHeaderKey] = useState('');
   const [newHeaderVal, setNewHeaderVal] = useState('');
@@ -271,13 +281,30 @@ export const DirectDownloadTab: React.FC<DirectDownloadTabProps> = ({
           >
             <ShieldAlert size={12} /> 48MB 防封鎖 429 實測
           </button>
+          {isZipPreviewCandidate && inTauri && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ height: '25px', fontSize: '11.5px', padding: '0 9px' }}
+              onClick={() =>
+                openArchivePreview({
+                  mode: 'remote',
+                  url: trimmedUrl,
+                  headers: buildRequestHeaders({ cookie, referer, userAgent, extraHeaders }),
+                  filename: filename.trim() || probeInfo?.filename || undefined,
+                })
+              }
+            >
+              <Archive size={12} /> 預覽壓縮包內容
+            </button>
+          )}
         </div>
       </div>
 
       {probeInfo && (
-        <div className="alert-banner info">
-          <CheckCircle2 size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+        <div className="alert-banner info" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
             <strong>探測成功：</strong>
             <span className="num-tabular">大小 {formatBytes(probeInfo.totalBytes)}</span>
             <span>·</span>
@@ -289,6 +316,23 @@ export const DirectDownloadTab: React.FC<DirectDownloadTabProps> = ({
             <span>·</span>
             <span>分類：{categoryLabel(probeInfo.category)}</span>
           </div>
+          {isZipPreviewCandidate && probeInfo.supportsRange && inTauri && (
+            <button
+              type="button"
+              className="btn"
+              style={{ height: '24px', fontSize: '11px', padding: '0 8px', flexShrink: 0 }}
+              onClick={() =>
+                openArchivePreview({
+                  mode: 'remote',
+                  url: trimmedUrl,
+                  headers: buildRequestHeaders({ cookie, referer, userAgent, extraHeaders }),
+                  filename: filename.trim() || probeInfo.filename,
+                })
+              }
+            >
+              <Archive size={11} /> 遠端 EOCD 預覽安全檢查
+            </button>
+          )}
         </div>
       )}
 

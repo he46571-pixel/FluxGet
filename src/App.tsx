@@ -54,6 +54,12 @@ const StatsModal = lazy(() =>
 const BtManagerModal = lazy(() =>
   import('./components/modals/BtManagerModal').then((m) => ({ default: m.BtManagerModal })),
 );
+const CloudExplorerModal = lazy(() =>
+  import('./components/modals/CloudExplorerModal').then((m) => ({ default: m.CloudExplorerModal })),
+);
+const ArchivePreviewModal = lazy(() =>
+  import('./components/modals/ArchivePreviewModal').then((m) => ({ default: m.ArchivePreviewModal })),
+);
 
 function isDownloadableClipboardText(text: string): boolean {
   const trimmed = text.trim();
@@ -93,6 +99,8 @@ export function App() {
   const setGoogleDriveOpen = useDownloadStore((s) => s.setGoogleDriveOpen);
   const webdavOpen = useDownloadStore((s) => s.webdavOpen);
   const setWebdavOpen = useDownloadStore((s) => s.setWebdavOpen);
+  const cloudExplorerOpen = useDownloadStore((s) => s.cloudExplorerOpen);
+  const setCloudExplorerOpen = useDownloadStore((s) => s.setCloudExplorerOpen);
   const cloudSafetyOpen = useDownloadStore((s) => s.cloudSafetyOpen);
   const setCloudSafetyOpen = useDownloadStore((s) => s.setCloudSafetyOpen);
   const statsModalOpen = useDownloadStore((s) => s.statsModalOpen);
@@ -513,6 +521,10 @@ export function App() {
         {webdavOpen && (
           <WebDavModal open={webdavOpen} onClose={() => setWebdavOpen(false)} />
         )}
+        {cloudExplorerOpen && (
+          <CloudExplorerModal open={cloudExplorerOpen} onClose={() => setCloudExplorerOpen(false)} />
+        )}
+        <ArchivePreviewModal />
         {cloudSafetyOpen && (
           <CloudSafetyModal open={cloudSafetyOpen} onClose={() => setCloudSafetyOpen(false)} />
         )}

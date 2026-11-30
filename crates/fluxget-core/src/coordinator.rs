@@ -1526,6 +1526,9 @@ mod tests {
             auto_upload: None,
             auto_upload_status: None,
             auto_upload_note: None,
+            defender_scan_status: None,
+            defender_scan_note: None,
+            motw_applied: None,
         };
         let task = ManagedTask::from_model(model);
         let seg1_end = 50 * 1024 * 1024;

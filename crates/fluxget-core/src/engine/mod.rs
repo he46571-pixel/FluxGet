@@ -8,11 +8,13 @@ pub use task_lifecycle::{
     match_auto_route_rule_full, resolve_auto_upload_target, resolve_duplicate_filename_in_dir,
 };
 
+use crate::archive_preview::{preview_local_archive, preview_remote_zip, ArchivePreviewResult};
+use crate::cloud_transfer::CloudTransferProgress;
 use crate::coordinator::{now_ms, CoordinatorDeps, ManagedTask};
 use crate::curl_parser::{parse_curl_or_iwr, ParsedCommandRequest};
 use crate::gdrive::{
-    self, browse_gdrive_recursive, gdrive_item_to_remote_browse_item, gdrive_order_by,
-    list_gdrive_files_paged,
+    self, browse_gdrive_recursive_for_account, gdrive_item_to_remote_browse_item, gdrive_order_by,
+    list_gdrive_files_paged_for_account,
 };
 use crate::limiter::{HostPool, TokenBucketLimiter};
 use crate::models::{
@@ -57,6 +59,10 @@ pub struct DownloadEngine {
     pub(super) webdav_upload_progress: Arc<RwLock<crate::webdav::WebDavUploadProgress>>,
     pub(super) update_progress: Arc<RwLock<UpdateProgressSnapshot>>,
     pub(super) upload_records: RwLock<Vec<UploadRecord>>,
+    pub(super) cloud_transfer_records: Arc<RwLock<Vec<CloudTransferProgress>>>,
+    pub(super) cloud_transfer_cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
+    pub(super) cloud_transfer_tx: broadcast::Sender<CloudTransferProgress>,
+    pub(super) fullscreen_quiet_active: AtomicBool,
     pub(super) inspected_task_id: RwLock<Option<String>>,
     pub(super) bridge_port: u16,
     pub(super) shutdown_notify: Arc<Notify>,
@@ -71,6 +77,7 @@ impl DownloadEngine {
         let db_path = data_dir.join("fluxget.sqlite3");
 
         let storage = Storage::open(&db_path)?;
+        gdrive::migrate_legacy_gdrive_if_needed(&data_dir, &storage);
         let initial_settings = storage.load_settings()?;
         std::fs::create_dir_all(&initial_settings.default_save_dir).ok();
 
@@ -100,6 +107,7 @@ impl DownloadEngine {
 
         let (telemetry_tx, _) = broadcast::channel(32);
         let (media_intercept_tx, _) = broadcast::channel(16);
+        let (cloud_transfer_tx, _) = broadcast::channel(32);
 
         let bt = BtManager::new(data_dir.clone(), bt_default_save_dir);
         let rclone = Arc::new(RcloneManager::new(data_dir.clone(), data_dir.join("bin")));
@@ -122,6 +130,10 @@ impl DownloadEngine {
                 ..Default::default()
             })),
             upload_records: RwLock::new(persisted_uploads),
+            cloud_transfer_records: Arc::new(RwLock::new(Vec::new())),
+            cloud_transfer_cancels: Arc::new(RwLock::new(HashMap::new())),
+            cloud_transfer_tx,
+            fullscreen_quiet_active: AtomicBool::new(false),
             inspected_task_id: RwLock::new(None),
             bridge_port,
             shutdown_notify: Arc::new(Notify::new()),
@@ -521,6 +533,23 @@ impl DownloadEngine {
         let now = now_ms();
         match query.target_kind {
             RemoteTargetKind::Gdrive => {
+                let requested_acc = query
+                    .profile_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let resolved_acc_id = requested_acc
+                    .map(str::to_string)
+                    .or_else(|| {
+                        self.deps
+                            .storage
+                            .get_active_gdrive_account()
+                            .ok()
+                            .flatten()
+                            .map(|a| a.id)
+                    })
+                    .unwrap_or_default();
+
                 let cur_raw = query.folder_id_or_path.trim();
                 let cur_folder = if cur_raw.is_empty() || cur_raw == "root" {
                     ""
@@ -535,7 +564,7 @@ impl DownloadEngine {
                 let proxy = self.platform_info().system_proxy;
                 let order_by = gdrive_order_by(query.sort_by, query.sort_dir);
 
-                let mut cache_key = build_cache_key(&query, &folder_key);
+                let mut cache_key = format!("acc:{resolved_acc_id}|{}", build_cache_key(&query, &folder_key));
                 if query.search_scope != RemoteSearchScope::Recursive
                     && query.match_mode == RemoteMatchMode::Contains
                 {
@@ -571,8 +600,10 @@ impl DownloadEngine {
                 let raw_items = if from_cache {
                     raw_items
                 } else if query.search_scope == RemoteSearchScope::Recursive {
-                    let (list, trunc) = browse_gdrive_recursive(
+                    let (list, trunc) = browse_gdrive_recursive_for_account(
                         &self.data_dir,
+                        Some(&self.deps.storage),
+                        if resolved_acc_id.is_empty() { None } else { Some(resolved_acc_id.as_str()) },
                         if cur_folder.is_empty() { None } else { Some(cur_folder) },
                         order_by,
                         6,
@@ -589,7 +620,7 @@ impl DownloadEngine {
                         let _ = self.deps.storage.put_remote_cache(
                             &cache_key,
                             "gdrive",
-                            "",
+                            &resolved_acc_id,
                             &folder_key,
                             &json,
                             None,
@@ -599,8 +630,10 @@ impl DownloadEngine {
                     }
                     converted
                 } else {
-                    let (list, npt) = list_gdrive_files_paged(
+                    let (list, npt) = list_gdrive_files_paged_for_account(
                         &self.data_dir,
+                        Some(&self.deps.storage),
+                        if resolved_acc_id.is_empty() { None } else { Some(resolved_acc_id.as_str()) },
                         if cur_folder.is_empty() { None } else { Some(cur_folder) },
                         query.search_query.as_deref(),
                         query.search_scope,
@@ -620,7 +653,7 @@ impl DownloadEngine {
                         let _ = self.deps.storage.put_remote_cache(
                             &cache_key,
                             "gdrive",
-                            "",
+                            &resolved_acc_id,
                             &folder_key,
                             &json,
                             npt.as_deref(),
@@ -898,6 +931,42 @@ impl DownloadEngine {
                 })
             }
         }
+    }
+
+    pub async fn preview_remote_archive(
+        &self,
+        url: &str,
+        headers: Option<HashMap<String, String>>,
+    ) -> Result<ArchivePreviewResult> {
+        let mut hdrs = headers.unwrap_or_default();
+        if let Ok(parsed) = url::Url::parse(url.trim()) {
+            if let Some(host) = parsed.host_str() {
+                if let Ok(profiles) = self.deps.storage.list_site_profiles() {
+                    if let Some(sp) = match_site_profile(&profiles, host) {
+                        apply_site_profile_to_headers(sp, &mut hdrs);
+                    }
+                }
+            }
+        }
+        preview_remote_zip(&self.deps.client, url, &hdrs).await
+    }
+
+    pub async fn preview_local_archive(
+        &self,
+        task_id: Option<&str>,
+        file_path: Option<&str>,
+    ) -> Result<ArchivePreviewResult> {
+        let resolved_path = if let Some(fp) = file_path.map(str::trim).filter(|s| !s.is_empty()) {
+            PathBuf::from(fp)
+        } else if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let (_, full) = self.get_task_file_path(tid)?;
+            full
+        } else {
+            anyhow::bail!("請提供要預覽的本機檔案路徑或任務 ID");
+        };
+        tokio::task::spawn_blocking(move || preview_local_archive(&resolved_path))
+            .await
+            .context("壓縮檔預覽背景工作異常")?
     }
 
     pub fn shutdown(&self) {

@@ -3,14 +3,19 @@ import type {
   AddTaskRequest,
   AddTorrentRequest,
   AppUpdateInfo,
+  ArchivePreviewResult,
   BackupImportSummary,
   BatchUploadResult,
   BrowseUploadTargetResult,
   BtSettings,
+  CloudExplorerTarget,
+  CloudTransferProgress,
+  CloudTransferRequest,
   DiskSpaceInfo,
   DownloadTask,
   EngineSettings,
   FileHashesResult,
+  GdriveAccountSummary,
   GdriveFileItem,
   GdriveFolderExpandResult,
   GdriveStatus,
@@ -477,6 +482,7 @@ export const fluxClient = {
     maxConnections?: number,
     saveDir?: string,
     exportFormat?: string,
+    accountId?: string,
   ): Promise<DownloadTask> {
     if (isTauriRuntime()) {
       return invoke<DownloadTask>('gdrive_download_file_cmd', {
@@ -484,16 +490,22 @@ export const fluxClient = {
         maxConnections: maxConnections ?? null,
         saveDir: saveDir || null,
         exportFormat: exportFormat || null,
+        accountId: accountId || null,
       });
     }
     throw new Error('Google Drive 下載僅支援於 FluxGet 桌面版執行');
   },
 
-  async gdriveUploadTask(taskId: string, folderId?: string): Promise<GdriveFileItem> {
+  async gdriveUploadTask(
+    taskId: string,
+    folderId?: string,
+    accountId?: string,
+  ): Promise<GdriveFileItem> {
     if (isTauriRuntime()) {
       return invoke<GdriveFileItem>('gdrive_upload_task_cmd', {
         taskId,
         folderId: folderId || null,
+        accountId: accountId || null,
       });
     }
     throw new Error('Google Drive 上傳僅支援於 FluxGet 桌面版執行');
@@ -504,6 +516,7 @@ export const fluxClient = {
     folderId?: string,
     concurrency = 4,
     overwrite = false,
+    accountId?: string,
   ): Promise<BatchUploadResult> {
     if (isTauriRuntime()) {
       return invoke<BatchUploadResult>('gdrive_upload_paths_cmd', {
@@ -511,9 +524,31 @@ export const fluxClient = {
         localPaths,
         concurrency,
         overwrite,
+        accountId: accountId || null,
       });
     }
     throw new Error('Google Drive 批次多線程上傳僅支援於 FluxGet 桌面版執行');
+  },
+
+  async gdriveListAccounts(): Promise<GdriveAccountSummary[]> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveAccountSummary[]>('gdrive_list_accounts_cmd');
+    }
+    return [];
+  },
+
+  async gdriveSwitchAccount(accountId: string): Promise<GdriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveStatus>('gdrive_switch_account_cmd', { accountId });
+    }
+    throw new Error('Google 帳號切換僅支援於 FluxGet 桌面版執行');
+  },
+
+  async gdriveRemoveAccount(accountId: string): Promise<GdriveStatus> {
+    if (isTauriRuntime()) {
+      return invoke<GdriveStatus>('gdrive_remove_account_cmd', { accountId });
+    }
+    throw new Error('Google 帳號移除僅支援於 FluxGet 桌面版執行');
   },
 
   async openDropzoneWindow(): Promise<void> {
@@ -780,8 +815,8 @@ export const fluxClient = {
       });
     }
     return {
-      currentVersion: '0.5.0',
-      latestVersion: '0.5.0',
+      currentVersion: '0.6.0',
+      latestVersion: '0.6.0',
       hasUpdate: false,
       releaseUrl: '',
       notes: '',
@@ -867,6 +902,72 @@ export const fluxClient = {
       return invoke<ParsedCommandRequest>('parse_curl_cmd', { raw });
     }
     throw new Error('指令解析僅支援於 FluxGet 桌面版執行');
+  },
+
+  async listCloudTargets(): Promise<CloudExplorerTarget[]> {
+    if (isTauriRuntime()) {
+      return invoke<CloudExplorerTarget[]>('list_cloud_targets_cmd');
+    }
+    return [];
+  },
+
+  async cloudTransferStart(req: CloudTransferRequest): Promise<CloudTransferProgress> {
+    if (isTauriRuntime()) {
+      return invoke<CloudTransferProgress>('cloud_transfer_start_cmd', { req });
+    }
+    throw new Error('雲端對雲端串流傳輸僅支援於 FluxGet 桌面版執行');
+  },
+
+  async cloudTransferList(): Promise<CloudTransferProgress[]> {
+    if (isTauriRuntime()) {
+      return invoke<CloudTransferProgress[]>('cloud_transfer_list_cmd');
+    }
+    return [];
+  },
+
+  async cloudTransferCancel(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('cloud_transfer_cancel_cmd', { id });
+    }
+  },
+
+  async cloudTransferClear(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('cloud_transfer_clear_cmd');
+    }
+  },
+
+  async scanTaskDefender(taskId: string): Promise<DownloadTask> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTask>('scan_task_defender_cmd', { taskId });
+    }
+    throw new Error('Windows Defender 掃描僅支援於 FluxGet 桌面版執行');
+  },
+
+  async previewRemoteArchive(
+    url: string,
+    headers?: Record<string, string>,
+  ): Promise<ArchivePreviewResult> {
+    if (isTauriRuntime()) {
+      return invoke<ArchivePreviewResult>('preview_remote_archive_cmd', {
+        url,
+        headers: headers ?? null,
+      });
+    }
+    throw new Error('遠端壓縮包預覽僅支援於 FluxGet 桌面版執行');
+  },
+
+  async previewLocalArchive(opts: {
+    taskId?: string;
+    filePath?: string;
+  }): Promise<ArchivePreviewResult> {
+    if (isTauriRuntime()) {
+      return invoke<ArchivePreviewResult>('preview_local_archive_cmd', {
+        taskId: opts.taskId || null,
+        filePath: opts.filePath || null,
+      });
+    }
+    throw new Error('本機壓縮包預覽僅支援於 FluxGet 桌面版執行');
   },
 
   async rcloneStatus(): Promise<RcloneDriveStatus> {

@@ -216,18 +216,18 @@ fn join_dir_url(base_url: &str, rel_path: &str) -> Result<String> {
     Ok(url)
 }
 
-fn build_client(allow_insecure_tls: bool, timeout_secs: u64) -> Result<reqwest::Client> {
+pub(crate) fn build_client(allow_insecure_tls: bool, timeout_secs: u64) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(timeout_secs))
         .danger_accept_invalid_certs(allow_insecure_tls)
-        .user_agent("FluxGet/0.2 WebDAV")
+        .user_agent("FluxGet/0.6 WebDAV")
         .redirect(reqwest::redirect::Policy::limited(5))
         .build()
         .context("無法初始化 WebDAV HTTP 用戶端")
 }
 
-fn map_webdav_status_error(status: reqwest::StatusCode, action: &str) -> anyhow::Error {
+pub(crate) fn map_webdav_status_error(status: reqwest::StatusCode, action: &str) -> anyhow::Error {
     match status.as_u16() {
         401 => anyhow::anyhow!("{action}失敗 (HTTP 401)：帳號或密碼錯誤，請檢查 WebDAV 認證資訊"),
         403 => anyhow::anyhow!("{action}失敗 (HTTP 403)：伺服器拒絕存取，請確認帳號權限"),
@@ -561,7 +561,7 @@ async fn stream_put_file(
     }
 }
 
-async fn ensure_remote_dir_chain(
+pub(crate) async fn ensure_remote_dir_chain(
     client: &reqwest::Client,
     profile: &WebDavProfile,
     rel_dir: &str,
@@ -597,7 +597,7 @@ async fn ensure_remote_dir_chain(
     Ok(())
 }
 
-async fn remote_file_exists(
+pub(crate) async fn remote_file_exists(
     client: &reqwest::Client,
     profile: &WebDavProfile,
     target_url: &str,
@@ -755,7 +755,7 @@ pub async fn upload_paths_concurrent(
     })
 }
 
-fn normalize_rel_path(raw: &str) -> String {
+pub(crate) fn normalize_rel_path(raw: &str) -> String {
     let parts: Vec<&str> = raw
         .split('/')
         .map(str::trim)

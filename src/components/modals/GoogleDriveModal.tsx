@@ -11,8 +11,10 @@ import {
   LogIn,
   LogOut,
   Play,
+  Plus,
   ShieldCheck,
   Square,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -51,8 +53,10 @@ function formatEpochShort(ms?: number | null, fallback?: string | null): string 
 export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClose }) => {
   const showToast = useDownloadStore((s) => s.showToast);
   const setWebdavOpen = useDownloadStore((s) => s.setWebdavOpen);
+  const setCloudExplorerOpen = useDownloadStore((s) => s.setCloudExplorerOpen);
   const setCloudSafetyOpen = useDownloadStore((s) => s.setCloudSafetyOpen);
   const [authMode, setAuthMode] = useState<'rclone' | 'custom'>('rclone');
+  const [addingAccount, setAddingAccount] = useState(false);
   const [rcloneStatus, setRcloneStatus] = useState<RcloneDriveStatus | null>(null);
   const [rcloneBusy, setRcloneBusy] = useState(false);
 
@@ -72,8 +76,11 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const activeAccountId = status?.activeAccountId ?? undefined;
+
   const browser = useRemoteBrowser({
     targetKind: 'gdrive',
+    profileId: activeAccountId ?? null,
     initialPath: 'root',
     pageSize: 100,
     autoLoad: false,
@@ -87,6 +94,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
     setError(null);
     setNotice(null);
     setSelectedIds([]);
+    setAddingAccount(false);
     void fluxClient
       .rcloneStatus()
       .then(setRcloneStatus)
@@ -100,7 +108,10 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
         }
         if (st.clientId) setClientId((prev) => prev || st.clientId);
         if (st.signedIn) {
-          void loadBrowserInitial(false, { folderIdOrPath: 'root' });
+          void loadBrowserInitial(false, {
+            profileId: st.activeAccountId ?? null,
+            folderIdOrPath: 'root',
+          });
         }
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
@@ -128,14 +139,58 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
     try {
       const st = await fluxClient.gdriveLogin(clientId, clientSecret || undefined);
       setStatus(st);
+      setAddingAccount(false);
       if (st.signedIn) {
         setBreadcrumbs([{ id: 'root', name: '我的雲端硬碟' }]);
-        await browser.loadInitial(true, { folderIdOrPath: 'root' });
+        await browser.loadInitial(true, {
+          profileId: st.activeAccountId ?? null,
+          folderIdOrPath: 'root',
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoggingIn(false);
+    }
+  };
+
+  const handleSwitchAccount = async (accountId: string) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const st = await fluxClient.gdriveSwitchAccount(accountId);
+      setStatus(st);
+      setBreadcrumbs([{ id: 'root', name: '我的雲端硬碟' }]);
+      setSelectedIds([]);
+      await browser.loadInitial(false, {
+        profileId: st.activeAccountId ?? accountId,
+        folderIdOrPath: 'root',
+      });
+      showToast(`已切換至 Google 帳號：${st.email ?? accountId}`, 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRemoveAccount = async (accountId: string) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const st = await fluxClient.gdriveRemoveAccount(accountId);
+      setStatus(st);
+      setBreadcrumbs([{ id: 'root', name: '我的雲端硬碟' }]);
+      setSelectedIds([]);
+      if (st.signedIn) {
+        await browser.loadInitial(false, {
+          profileId: st.activeAccountId ?? null,
+          folderIdOrPath: 'root',
+        });
+      } else {
+        browser.setItems([]);
+      }
+      showToast('已移除 Google Drive 帳號', 'info');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -175,6 +230,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
         item.isGoogleDoc ? 1 : 16,
         undefined,
         exportFmt,
+        activeAccountId,
       );
       const label = exportFmt ? `${item.name}.${exportFmt}` : item.name;
       const msg = `已加入多線程下載佇列：${label}`;
@@ -201,6 +257,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
           item?.isGoogleDoc ? 1 : 16,
           undefined,
           exportFmt,
+          activeAccountId,
         );
         count++;
       }
@@ -566,29 +623,134 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
               <div
                 className="panel-box"
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '12px',
-                  flexWrap: 'wrap',
+                  display: 'grid',
+                  gap: '8px',
                 }}
               >
-                <div style={{ fontSize: '12.5px' }}>
-                  <div style={{ fontWeight: 600 }}>
-                    {status.displayName ?? 'Google 使用者'}{' '}
-                    <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
-                      ({status.email})
-                    </span>
-                  </div>
-                  {status.storageLimit && status.storageUsage !== null && (
-                    <div className="num-tabular" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
-                      雲端空間已用：{formatBytes(status.storageUsage)} / {formatBytes(status.storageLimit)}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ fontSize: '12.5px' }}>
+                    <div style={{ fontWeight: 600 }}>
+                      {status.displayName ?? 'Google 使用者'}{' '}
+                      <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
+                        ({status.email})
+                      </span>
                     </div>
-                  )}
+                    {status.storageLimit && status.storageUsage !== null && (
+                      <div className="num-tabular" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                        雲端空間已用：{formatBytes(status.storageUsage)} / {formatBytes(status.storageLimit)}
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: '28px', fontSize: '11.5px' }}
+                      onClick={() => {
+                        onClose();
+                        setCloudExplorerOpen(true);
+                      }}
+                    >
+                      <HardDrive size={12} /> 統一雲端總管
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: '28px', fontSize: '11.5px' }}
+                      onClick={() => setAddingAccount((v) => !v)}
+                    >
+                      <Plus size={12} /> 新增帳號
+                    </button>
+                    {activeAccountId && (
+                      <button
+                        type="button"
+                        className="btn btn-danger-soft"
+                        style={{ height: '28px', fontSize: '11.5px' }}
+                        onClick={() => void handleRemoveAccount(activeAccountId)}
+                        title="移除目前帳號"
+                      >
+                        <Trash2 size={12} /> 移除此帳號
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-danger-soft"
+                      style={{ height: '28px', fontSize: '11.5px' }}
+                      onClick={() => void handleLogout()}
+                    >
+                      <LogOut size={12} /> 全部登出
+                    </button>
+                  </div>
                 </div>
-                <button type="button" className="btn btn-danger-soft" onClick={() => void handleLogout()}>
-                  <LogOut size={13} /> 登出帳號
-                </button>
+
+                {(status.accounts ?? []).length > 1 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', paddingTop: '4px', borderTop: '1px solid var(--border-subtle)' }}>
+                    <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>切換已登入帳號：</span>
+                    {(status.accounts ?? []).map((acc) => (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        className={`btn ${acc.isActive ? 'btn-primary' : ''}`}
+                        style={{ height: '25px', fontSize: '11.5px', padding: '0 9px' }}
+                        onClick={() => void handleSwitchAccount(acc.id)}
+                      >
+                        {acc.email || acc.displayName || acc.id}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {addingAccount && (
+                  <form
+                    onSubmit={(e) => void handleLogin(e)}
+                    style={{
+                      display: 'grid',
+                      gap: '8px',
+                      paddingTop: '8px',
+                      borderTop: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <div className="form-row-2">
+                      <div className="form-field" style={{ marginBottom: 0 }}>
+                        <label>Client ID</label>
+                        <input
+                          type="text"
+                          required
+                          value={clientId}
+                          onChange={(e) => setClientId(e.target.value)}
+                          className="input-control mono"
+                        />
+                      </div>
+                      <div className="form-field" style={{ marginBottom: 0 }}>
+                        <label>Client Secret (選填)</label>
+                        <input
+                          type="password"
+                          value={clientSecret}
+                          onChange={(e) => setClientSecret(e.target.value)}
+                          className="input-control mono"
+                        />
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
+                      <button type="button" className="btn" onClick={() => setAddingAccount(false)}>
+                        取消
+                      </button>
+                      <button type="submit" className="btn btn-primary" disabled={loggingIn}>
+                        {loggingIn ? <Loader2 size={13} /> : <LogIn size={13} />}
+                        {loggingIn ? '授權中...' : '登入並加入帳號'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
@@ -834,6 +996,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({ open, onClos
                       currentFolder.id === 'root' ? undefined : currentFolder.id,
                       concurrency,
                       overwrite,
+                      activeAccountId,
                     );
                     const summary = `Google Drive 多線程上傳完成：成功 ${res.uploaded} 檔、略過 ${res.skipped} 檔、失敗 ${res.failed} 檔`;
                     if (res.failed > 0 && res.errors.length > 0) {

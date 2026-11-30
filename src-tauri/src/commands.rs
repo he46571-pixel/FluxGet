@@ -1,12 +1,14 @@
 use fluxget_core::{
-    AddTaskRequest, AddTorrentRequest, AppUpdateInfo, BackupImportSummary, BatchUploadResult,
-    BtSettings, DiskSpaceInfo, DownloadEngine, DownloadTask, EngineSettings, FileHashesResult,
-    GdriveFileItem, GdriveFolderExpandResult, GdriveStatus, MediaInstallProgress,
-    MediaInterceptPayload, MediaProbeResult, MediaTaskRequest, MediaToolsStatus,
-    ParsedCommandRequest, PlatformInfo, ProbeRequest, ProbeResult, RcloneDriveStatus,
-    RemoteBrowseQuery, RemoteBrowseResult, SiteGrabResult, SiteProfile, TaskDetailSnapshot,
-    TaskTuningUpdate, TelemetrySnapshot, TorrentProbeResult, TorrentTaskSnapshot,
-    UpdateApplyResult, UpdateProgressSnapshot, WebDavEntry, WebDavProfile, WebDavUploadProgress,
+    AddTaskRequest, AddTorrentRequest, AppUpdateInfo, ArchivePreviewResult, BackupImportSummary,
+    BatchUploadResult, BtSettings, CloudExplorerTarget, CloudTransferProgress,
+    CloudTransferRequest, DiskSpaceInfo, DownloadEngine, DownloadTask, EngineSettings,
+    FileHashesResult, GdriveAccountSummary, GdriveFileItem, GdriveFolderExpandResult, GdriveStatus,
+    MediaInstallProgress, MediaInterceptPayload, MediaProbeResult, MediaTaskRequest,
+    MediaToolsStatus, ParsedCommandRequest, PlatformInfo, ProbeRequest, ProbeResult,
+    RcloneDriveStatus, RemoteBrowseQuery, RemoteBrowseResult, SiteGrabResult, SiteProfile,
+    TaskDetailSnapshot, TaskTuningUpdate, TelemetrySnapshot, TorrentProbeResult,
+    TorrentTaskSnapshot, UpdateApplyResult, UpdateProgressSnapshot, WebDavEntry, WebDavProfile,
+    WebDavUploadProgress,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -225,9 +227,8 @@ pub fn take_pending_media_intercept(
     state.engine.take_pending_media_intercept()
 }
 
-#[tauri::command]
-pub fn open_task_file(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
-    let (dir_path, full_path) = state.engine.get_task_file_path(&task_id).map_err(err_str)?;
+pub fn open_task_file_by_id(engine: &DownloadEngine, task_id: &str) -> Result<(), String> {
+    let (dir_path, full_path) = engine.get_task_file_path(task_id).map_err(err_str)?;
     let target = if full_path.exists() {
         full_path
     } else if dir_path.exists() {
@@ -255,8 +256,12 @@ pub fn open_task_file(state: State<'_, AppState>, task_id: String) -> Result<(),
 }
 
 #[tauri::command]
-pub fn reveal_task_in_folder(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
-    let (dir_path, full_path) = state.engine.get_task_file_path(&task_id).map_err(err_str)?;
+pub fn open_task_file(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    open_task_file_by_id(&state.engine, &task_id)
+}
+
+pub fn reveal_task_in_folder_by_id(engine: &DownloadEngine, task_id: &str) -> Result<(), String> {
+    let (dir_path, full_path) = engine.get_task_file_path(task_id).map_err(err_str)?;
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -284,6 +289,11 @@ pub fn reveal_task_in_folder(state: State<'_, AppState>, task_id: String) -> Res
             .map_err(|e| format!("無法開啟資料夾: {e}"))?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_task_in_folder(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    reveal_task_in_folder_by_id(&state.engine, &task_id)
 }
 
 #[tauri::command]
@@ -442,10 +452,11 @@ pub async fn gdrive_download_file_cmd(
     max_connections: Option<u8>,
     save_dir: Option<String>,
     export_format: Option<String>,
+    account_id: Option<String>,
 ) -> Result<DownloadTask, String> {
     state
         .engine
-        .gdrive_download_file(&file_id, max_connections, save_dir, export_format)
+        .gdrive_download_file(&file_id, max_connections, save_dir, export_format, account_id)
         .await
         .map_err(err_str)
 }
@@ -455,10 +466,11 @@ pub async fn gdrive_upload_task_cmd(
     state: State<'_, AppState>,
     task_id: String,
     folder_id: Option<String>,
+    account_id: Option<String>,
 ) -> Result<GdriveFileItem, String> {
     state
         .engine
-        .gdrive_upload_task(&task_id, folder_id.as_deref())
+        .gdrive_upload_task(&task_id, folder_id.as_deref(), account_id.as_deref())
         .await
         .map_err(err_str)
 }
@@ -470,10 +482,11 @@ pub async fn gdrive_upload_paths_cmd(
     local_paths: Vec<String>,
     concurrency: usize,
     overwrite: bool,
+    account_id: Option<String>,
 ) -> Result<BatchUploadResult, String> {
     state
         .engine
-        .gdrive_upload_paths(folder_id, local_paths, concurrency, overwrite)
+        .gdrive_upload_paths(folder_id, local_paths, concurrency, overwrite, account_id)
         .await
         .map_err(err_str)
 }
@@ -991,4 +1004,90 @@ pub fn site_profile_delete_cmd(state: State<'_, AppState>, id: String) -> Result
 #[tauri::command]
 pub fn parse_curl_cmd(raw: String) -> Result<ParsedCommandRequest, String> {
     fluxget_core::parse_curl_or_iwr(&raw).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn gdrive_list_accounts_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<GdriveAccountSummary>, String> {
+    state.engine.gdrive_list_accounts().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn gdrive_switch_account_cmd(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<GdriveStatus, String> {
+    state.engine.gdrive_switch_account(&account_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn gdrive_remove_account_cmd(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<GdriveStatus, String> {
+    state.engine.gdrive_remove_account(&account_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn list_cloud_targets_cmd(state: State<'_, AppState>) -> Vec<CloudExplorerTarget> {
+    state.engine.list_cloud_targets()
+}
+
+#[tauri::command]
+pub async fn cloud_transfer_start_cmd(
+    _app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    req: CloudTransferRequest,
+) -> Result<CloudTransferProgress, String> {
+    state.engine.cloud_transfer_start(req).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn cloud_transfer_list_cmd(state: State<'_, AppState>) -> Vec<CloudTransferProgress> {
+    state.engine.cloud_transfer_list()
+}
+
+#[tauri::command]
+pub fn cloud_transfer_cancel_cmd(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.engine.cloud_transfer_cancel(&id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn cloud_transfer_clear_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    state.engine.cloud_transfer_clear().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn scan_task_defender_cmd(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<DownloadTask, String> {
+    state.engine.scan_task_defender(&task_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn preview_remote_archive_cmd(
+    state: State<'_, AppState>,
+    url: String,
+    headers: Option<HashMap<String, String>>,
+) -> Result<ArchivePreviewResult, String> {
+    state
+        .engine
+        .preview_remote_archive(&url, headers)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn preview_local_archive_cmd(
+    state: State<'_, AppState>,
+    task_id: Option<String>,
+    file_path: Option<String>,
+) -> Result<ArchivePreviewResult, String> {
+    state
+        .engine
+        .preview_local_archive(task_id.as_deref(), file_path.as_deref())
+        .await
+        .map_err(err_str)
 }

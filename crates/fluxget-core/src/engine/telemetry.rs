@@ -15,6 +15,9 @@ impl DownloadEngine {
             let mut tick_count: u64 = 0;
             let mut prev_had_active = false;
             let mut wake_guard: Option<WakeLockGuard> = None;
+            let mut last_fs_check = Instant::now() - Duration::from_secs(5);
+            let mut fs_active = false;
+            let mut prev_fs_quiet_applied = false;
             let mut interval = tokio::time::interval(Duration::from_millis(100));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -40,7 +43,15 @@ impl DownloadEngine {
                     })
                 };
                 let bt_active = engine.bt.has_active_torrents_sync();
-                let wake_enabled = engine.deps.settings.read().wake_lock_enabled;
+                let (wake_enabled, auto_fs_quiet, base_limit_bps, fs_throttle_pct) = {
+                    let s = engine.deps.settings.read();
+                    (
+                        s.wake_lock_enabled,
+                        s.auto_fullscreen_quiet_mode,
+                        s.global_speed_limit_bps,
+                        s.fullscreen_throttle_percent,
+                    )
+                };
                 let effective_active = has_active || bt_active;
 
                 // #06 RAII WakeLockGuard tied to active task count & wake_lock_enabled setting
@@ -50,6 +61,51 @@ impl DownloadEngine {
                     }
                 } else if wake_guard.is_some() {
                     drop(wake_guard.take());
+                }
+
+                // #11 Fullscreen / Game Quiet Mode polling (~2s interval)
+                let mut fs_changed = false;
+                if auto_fs_quiet {
+                    if last_fs_check.elapsed() >= Duration::from_secs(2) {
+                        last_fs_check = Instant::now();
+                        let detected = crate::platform::is_fullscreen_or_game_active();
+                        if detected != fs_active {
+                            fs_active = detected;
+                            fs_changed = true;
+                        }
+                    }
+                    engine
+                        .fullscreen_quiet_active
+                        .store(fs_active, Ordering::Release);
+                    if fs_active {
+                        if base_limit_bps > 0 {
+                            let pct = fs_throttle_pct.clamp(1, 100) as u128;
+                            let throttled = ((base_limit_bps as u128 * pct) / 100).max(1) as u64;
+                            if engine.deps.global_limiter.rate_bps() != throttled {
+                                engine.deps.global_limiter.set_rate_bps(throttled);
+                            }
+                        }
+                        prev_fs_quiet_applied = true;
+                    } else if prev_fs_quiet_applied {
+                        engine.deps.global_limiter.set_rate_bps(base_limit_bps);
+                        prev_fs_quiet_applied = false;
+                    }
+                } else {
+                    if fs_active {
+                        fs_active = false;
+                        fs_changed = true;
+                    }
+                    engine
+                        .fullscreen_quiet_active
+                        .store(false, Ordering::Release);
+                    if prev_fs_quiet_applied {
+                        engine.deps.global_limiter.set_rate_bps(base_limit_bps);
+                        prev_fs_quiet_applied = false;
+                    }
+                }
+
+                if fs_changed {
+                    engine.mark_dirty();
                 }
 
                 let was_dirty = engine.telemetry_dirty.swap(false, Ordering::AcqRel);
@@ -131,6 +187,7 @@ impl DownloadEngine {
             host_pool_active: self.deps.host_pool.snapshot(),
             tasks: snapshots,
             inspected_detail,
+            fullscreen_quiet_active: self.fullscreen_quiet_active.load(Ordering::Acquire),
         }
     }
 

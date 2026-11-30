@@ -1,8 +1,10 @@
 pub mod commands;
+pub mod toast;
 pub mod updater;
 
 use commands::AppState;
 use fluxget_core::{start_bridge_server, DownloadEngine, TaskStatus, UpdateProgressSnapshot};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -15,6 +17,17 @@ pub const BRIDGE_PORT: u16 = 17890;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(toast_uri) = argv
+                .iter()
+                .skip(1)
+                .find(|a| a.to_ascii_lowercase().starts_with("fluxget://toast"))
+            {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if toast::handle_protocol_uri(&state.engine, toast_uri) {
+                        return;
+                    }
+                }
+            }
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.unminimize();
@@ -56,10 +69,26 @@ pub fn run() {
                 update_lock: Arc::new(tokio::sync::Mutex::new(())),
             });
 
+            toast::register_fluxget_protocol_handler();
+            if let Some(toast_uri) = std::env::args()
+                .skip(1)
+                .find(|a| a.to_ascii_lowercase().starts_with("fluxget://toast"))
+            {
+                toast::handle_protocol_uri(&engine, &toast_uri);
+            }
+
             let app_handle = app.handle().clone();
             let engine_for_bridge = engine.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = start_bridge_server(engine_for_bridge, BRIDGE_PORT).await;
+            });
+
+            let app_for_transfer = app_handle.clone();
+            let mut transfer_rx = engine.subscribe_cloud_transfer();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(progress) = transfer_rx.recv().await {
+                    let _ = app_for_transfer.emit("fluxget://cloud-transfer-progress", progress);
+                }
             });
 
             let app_for_media = app_handle.clone();
@@ -77,39 +106,70 @@ pub fn run() {
 
             // Use WebView2's native opaque surface without DwmExtendFrameIntoClientArea/apply_mica
             // to prevent Windows 11 Build 26xxx/28xxx DWM focus-switch white-screen repaint loss.
-            if let Some(main_win) = app.get_webview_window("main") {
+            let main_win_opt = app.get_webview_window("main");
+            if let Some(ref main_win) = main_win_opt {
                 // Start minimized support when launched at Windows boot
                 if std::env::args().any(|a| a == "--minimized") {
                     let _ = main_win.hide();
                 }
+            }
 
-                // Sync Windows 10 / 11 Taskbar Progress Overlay (`ITaskbarList3`)
-                let win_for_progress = main_win.clone();
-                let mut rx = engine.subscribe_telemetry();
-                tauri::async_runtime::spawn(async move {
-                    let mut last_pct: Option<(u8, u64)> = None;
-                    while let Ok(snap) = rx.recv().await {
-                        let mut sum_total = 0u64;
-                        let mut sum_done = 0u64;
-                        let mut any_downloading = false;
-                        let mut any_paused = false;
+            // Sync Windows 10 / 11 Taskbar Progress Overlay (`ITaskbarList3`) & Interactive Toast notifications
+            let win_for_progress = main_win_opt;
+            let engine_for_telemetry = engine.clone();
+            let mut rx = engine.subscribe_telemetry();
+            tauri::async_runtime::spawn(async move {
+                let mut last_pct: Option<(u8, u64)> = None;
+                let mut prev_statuses: HashMap<String, TaskStatus> = engine_for_telemetry
+                    .list_tasks()
+                    .into_iter()
+                    .map(|t| (t.id, t.status))
+                    .collect();
 
-                        for t in &snap.tasks {
-                            match t.status {
-                                TaskStatus::Downloading | TaskStatus::Probing | TaskStatus::Verifying => {
-                                    any_downloading = true;
-                                    sum_total += t.total_bytes;
-                                    sum_done += t.downloaded_bytes;
-                                }
-                                TaskStatus::Paused => {
-                                    any_paused = true;
-                                    sum_total += t.total_bytes;
-                                    sum_done += t.downloaded_bytes;
-                                }
-                                _ => {}
+                while let Ok(snap) = rx.recv().await {
+                    let mut sum_total = 0u64;
+                    let mut sum_done = 0u64;
+                    let mut any_downloading = false;
+                    let mut any_paused = false;
+
+                    for t in &snap.tasks {
+                        let was_completed = prev_statuses
+                            .get(&t.id)
+                            .map(|s| *s == TaskStatus::Completed)
+                            .unwrap_or(false);
+                        if t.status == TaskStatus::Completed && !was_completed {
+                            let settings = engine_for_telemetry.get_settings();
+                            let quiet_fullscreen =
+                                settings.auto_fullscreen_quiet_mode && snap.fullscreen_quiet_active;
+                            if settings.interactive_toast_enabled
+                                && !settings.quiet_mode
+                                && !quiet_fullscreen
+                            {
+                                toast::dispatch_completed_toast(
+                                    t.id.clone(),
+                                    t.filename.clone(),
+                                    t.save_dir.clone(),
+                                );
                             }
                         }
+                        prev_statuses.insert(t.id.clone(), t.status);
 
+                        match t.status {
+                            TaskStatus::Downloading | TaskStatus::Probing | TaskStatus::Verifying => {
+                                any_downloading = true;
+                                sum_total += t.total_bytes;
+                                sum_done += t.downloaded_bytes;
+                            }
+                            TaskStatus::Paused => {
+                                any_paused = true;
+                                sum_total += t.total_bytes;
+                                sum_done += t.downloaded_bytes;
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    if let Some(ref win) = win_for_progress {
                         let (status_code, status_enum, pct) = if any_downloading {
                             let p = if sum_total > 0 {
                                 ((sum_done * 100) / sum_total).min(100)
@@ -127,14 +187,14 @@ pub fn run() {
                         let key = (status_code, pct.unwrap_or(0));
                         if last_pct != Some(key) {
                             last_pct = Some(key);
-                            let _ = win_for_progress.set_progress_bar(ProgressBarState {
+                            let _ = win.set_progress_bar(ProgressBarState {
                                 status: Some(status_enum),
                                 progress: pct,
                             });
                         }
                     }
-                });
-            }
+                }
+            });
 
             // Build Windows System Tray Menu
             let show_item = MenuItem::with_id(app, "show", "開啟 FluxGet 主視窗", true, None::<&str>)?;
@@ -254,10 +314,21 @@ pub fn run() {
             commands::gdrive_status_cmd,
             commands::gdrive_login_cmd,
             commands::gdrive_logout_cmd,
+            commands::gdrive_list_accounts_cmd,
+            commands::gdrive_switch_account_cmd,
+            commands::gdrive_remove_account_cmd,
             commands::gdrive_list_files_cmd,
             commands::gdrive_download_file_cmd,
             commands::gdrive_upload_task_cmd,
             commands::gdrive_upload_paths_cmd,
+            commands::list_cloud_targets_cmd,
+            commands::cloud_transfer_start_cmd,
+            commands::cloud_transfer_list_cmd,
+            commands::cloud_transfer_cancel_cmd,
+            commands::cloud_transfer_clear_cmd,
+            commands::scan_task_defender_cmd,
+            commands::preview_remote_archive_cmd,
+            commands::preview_local_archive_cmd,
             commands::open_dropzone_window,
             commands::focus_main_window,
             commands::compute_task_hashes_cmd,

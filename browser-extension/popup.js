@@ -27,7 +27,8 @@ async function checkBridge() {
   try {
     const res = await fetch('http://127.0.0.1:17890/api/v1/health');
     if (res.ok) {
-      statusEl.textContent = '已連線';
+      const data = await res.json().catch(() => null);
+      statusEl.textContent = data?.version ? `已連線 v${data.version}` : '已連線';
       statusEl.className = 'pill';
       return;
     }

@@ -1,5 +1,7 @@
+pub mod archive_preview;
 pub mod automation;
 pub mod bridge;
+pub mod cloud_transfer;
 pub mod coordinator;
 pub mod curl_parser;
 pub mod disk;
@@ -17,8 +19,15 @@ pub mod storage;
 pub mod torrent;
 pub mod webdav;
 
+pub use archive_preview::{
+    analyze_archive_security, preview_local_archive, preview_remote_zip, ArchiveEntryItem,
+    ArchivePreviewResult, ArchiveSecuritySeverity, ArchiveSecurityWarning,
+};
 pub use automation::FileHashesResult;
 pub use bridge::{build_bridge_router, start_bridge_server};
+pub use cloud_transfer::{
+    CloudTransferContext, CloudTransferEndpoint, CloudTransferProgress, CloudTransferRequest,
+};
 pub use curl_parser::{parse_curl_or_iwr, ParsedCommandRequest};
 pub use disk::{compute_file_md5, compute_file_sha256, parse_expected_hash};
 pub use engine::{DownloadEngine, APP_VERSION};
@@ -26,7 +35,7 @@ pub use gdrive::{GdriveExpandedFile, GdriveFileItem, GdriveFolderExpandResult, G
 pub use grabber::{GrabbedLinkItem, SiteGrabResult};
 pub use media::{is_media_platform_url, normalize_media_url};
 pub use models::*;
-pub use platform::WakeLockGuard;
+pub use platform::{is_fullscreen_or_game_active, DefenderScanOutcome, WakeLockGuard};
 pub use rclone::{RcloneDriveStatus, RcloneManager};
 pub use remote_browse::{
     GoogleDocExportOption, RemoteBrowseItem, RemoteBrowseQuery, RemoteBrowseResult,

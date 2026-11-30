@@ -1,9 +1,10 @@
-use crate::models::BatchUploadResult;
+use crate::models::{BatchUploadResult, GdriveAccountRecord, GdriveAccountSummary};
 use crate::probe::build_http_client;
 use crate::remote_browse::{
     extract_extension, GoogleDocExportOption, RemoteBrowseItem, RemoteMatchMode, RemoteSearchScope,
     RemoteSortDir, RemoteSortField,
 };
+use crate::storage::Storage;
 use crate::webdav::{parse_webdav_date_ms, WebDavUploadProgress};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -54,6 +55,10 @@ pub struct GdriveStatus {
     pub display_name: Option<String>,
     pub storage_limit: Option<u64>,
     pub storage_usage: Option<u64>,
+    #[serde(default)]
+    pub active_account_id: Option<String>,
+    #[serde(default)]
+    pub accounts: Vec<GdriveAccountSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +180,71 @@ pub fn clear_session(data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn mirror_active_account_to_session(
+    data_dir: &Path,
+    active: Option<&GdriveAccountRecord>,
+) {
+    match active {
+        Some(acc) => {
+            let sess = GdriveSession {
+                access_token: acc.access_token.clone(),
+                refresh_token: acc.refresh_token.clone(),
+                expires_at_ms: acc.expires_at_ms,
+                email: if acc.email.is_empty() {
+                    None
+                } else {
+                    Some(acc.email.clone())
+                },
+                display_name: if acc.display_name.is_empty() {
+                    None
+                } else {
+                    Some(acc.display_name.clone())
+                },
+                storage_limit: acc.storage_limit,
+                storage_usage: acc.storage_usage,
+            };
+            let _ = save_session_protected(data_dir, &sess);
+            if !acc.client_id.trim().is_empty() {
+                let _ = save_config(data_dir, &acc.client_id, acc.client_secret.clone());
+            }
+        }
+        None => {
+            let _ = clear_session(data_dir);
+        }
+    }
+}
+
+pub fn migrate_legacy_gdrive_if_needed(data_dir: &Path, storage: &Storage) {
+    let existing = match storage.list_gdrive_accounts() {
+        Ok(list) => list,
+        Err(_) => return,
+    };
+    if !existing.is_empty() {
+        return;
+    }
+    let Some(sess) = load_session(data_dir) else {
+        return;
+    };
+    let cfg = load_config(data_dir);
+    let now = now_ms();
+    let rec = GdriveAccountRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        email: sess.email.unwrap_or_default(),
+        display_name: sess.display_name.unwrap_or_default(),
+        client_id: cfg.as_ref().map(|c| c.client_id.clone()).unwrap_or_default(),
+        client_secret: cfg.and_then(|c| c.client_secret),
+        access_token: sess.access_token,
+        refresh_token: sess.refresh_token,
+        expires_at_ms: sess.expires_at_ms,
+        storage_limit: sess.storage_limit,
+        storage_usage: sess.storage_usage,
+        is_active: true,
+        created_at_ms: now,
+        updated_at_ms: now,
+    };
+    let _ = storage.upsert_gdrive_account(rec);
+}
+
 pub fn get_status(data_dir: &Path) -> GdriveStatus {
     let cfg = load_config(data_dir);
     let sess = load_session(data_dir);
@@ -186,6 +256,45 @@ pub fn get_status(data_dir: &Path) -> GdriveStatus {
         display_name: sess.as_ref().and_then(|s| s.display_name.clone()),
         storage_limit: sess.as_ref().and_then(|s| s.storage_limit),
         storage_usage: sess.as_ref().and_then(|s| s.storage_usage),
+        active_account_id: None,
+        accounts: Vec::new(),
+    }
+}
+
+pub fn get_status_with_storage(data_dir: &Path, storage: &Storage) -> GdriveStatus {
+    migrate_legacy_gdrive_if_needed(data_dir, storage);
+    let cfg = load_config(data_dir);
+    let accounts = storage.list_gdrive_accounts().unwrap_or_default();
+    if accounts.is_empty() {
+        return get_status(data_dir);
+    }
+    let active = accounts
+        .iter()
+        .find(|a| a.is_active)
+        .or_else(|| accounts.first())
+        .cloned();
+    let summaries: Vec<GdriveAccountSummary> = accounts.iter().map(GdriveAccountSummary::from).collect();
+    let active_client_id = active
+        .as_ref()
+        .map(|a| a.client_id.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| cfg.as_ref().map(|c| c.client_id.clone()))
+        .unwrap_or_default();
+
+    GdriveStatus {
+        configured: !active_client_id.is_empty(),
+        signed_in: active.is_some(),
+        client_id: active_client_id,
+        email: active.as_ref().and_then(|a| {
+            if a.email.is_empty() { None } else { Some(a.email.clone()) }
+        }),
+        display_name: active.as_ref().and_then(|a| {
+            if a.display_name.is_empty() { None } else { Some(a.display_name.clone()) }
+        }),
+        storage_limit: active.as_ref().and_then(|a| a.storage_limit),
+        storage_usage: active.as_ref().and_then(|a| a.storage_usage),
+        active_account_id: active.map(|a| a.id),
+        accounts: summaries,
     }
 }
 
@@ -273,6 +382,33 @@ struct DriveQuota {
 
 pub async fn start_oauth_pkce_login(
     data_dir: &Path,
+    client_id: &str,
+    client_secret: Option<String>,
+    _system_proxy: Option<&str>,
+) -> Result<GdriveStatus> {
+    start_oauth_pkce_login_inner(data_dir, None, client_id, client_secret, _system_proxy).await
+}
+
+pub async fn start_oauth_pkce_login_with_storage(
+    data_dir: &Path,
+    storage: &Storage,
+    client_id: &str,
+    client_secret: Option<String>,
+    _system_proxy: Option<&str>,
+) -> Result<GdriveStatus> {
+    start_oauth_pkce_login_inner(
+        data_dir,
+        Some(storage),
+        client_id,
+        client_secret,
+        _system_proxy,
+    )
+    .await
+}
+
+async fn start_oauth_pkce_login_inner(
+    data_dir: &Path,
+    storage: Option<&Storage>,
     client_id: &str,
     client_secret: Option<String>,
     _system_proxy: Option<&str>,
@@ -424,6 +560,40 @@ pub async fn start_oauth_pkce_login(
     };
 
     save_session_protected(data_dir, &session)?;
+    if let Some(st) = storage {
+        migrate_legacy_gdrive_if_needed(data_dir, st);
+        let email_val = session.email.clone().unwrap_or_default();
+        let existing_id = st
+            .list_gdrive_accounts()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| {
+                !email_val.is_empty()
+                    && a.email.eq_ignore_ascii_case(&email_val)
+                    && a.client_id == cid
+            })
+            .map(|a| a.id)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let now = now_ms();
+        let rec = GdriveAccountRecord {
+            id: existing_id,
+            email: email_val,
+            display_name: session.display_name.clone().unwrap_or_default(),
+            client_id: cid.to_string(),
+            client_secret: client_secret.clone().filter(|s| !s.trim().is_empty()),
+            access_token: session.access_token.clone(),
+            refresh_token: session.refresh_token.clone(),
+            expires_at_ms: session.expires_at_ms,
+            storage_limit: session.storage_limit,
+            storage_usage: session.storage_usage,
+            is_active: true,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        let saved = st.upsert_gdrive_account(rec)?;
+        mirror_active_account_to_session(data_dir, Some(&saved));
+        return Ok(get_status_with_storage(data_dir, st));
+    }
     Ok(get_status(data_dir))
 }
 
@@ -431,6 +601,87 @@ pub async fn ensure_fresh_access_token(
     data_dir: &Path,
     _system_proxy: Option<&str>,
 ) -> Result<String> {
+    let (token, _) =
+        ensure_fresh_access_token_for_account(data_dir, None, None, _system_proxy).await?;
+    Ok(token)
+}
+
+pub async fn ensure_fresh_access_token_for_account(
+    data_dir: &Path,
+    storage: Option<&Storage>,
+    account_id: Option<&str>,
+    _system_proxy: Option<&str>,
+) -> Result<(String, Option<String>)> {
+    if let Some(st) = storage {
+        migrate_legacy_gdrive_if_needed(data_dir, st);
+        let target_acc = match account_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(aid) => st
+                .get_gdrive_account(aid)?
+                .with_context(|| format!("找不到指定的 Google Drive 帳號: {aid}"))?,
+            None => match st.get_active_gdrive_account()? {
+                Some(acc) => acc,
+                None => return ensure_fresh_legacy_token(data_dir).await.map(|t| (t, None)),
+            },
+        };
+
+        if now_ms() + 60_000 < target_acc.expires_at_ms {
+            return Ok((target_acc.access_token, Some(target_acc.id)));
+        }
+
+        let refresh = target_acc
+            .refresh_token
+            .clone()
+            .context("Google Refresh Token 已失效，請重新登入")?;
+        let client_id = if target_acc.client_id.trim().is_empty() {
+            load_config(data_dir)
+                .map(|c| c.client_id)
+                .context("找不到 Google OAuth 設定")?
+        } else {
+            target_acc.client_id.clone()
+        };
+        let client_secret = target_acc
+            .client_secret
+            .clone()
+            .or_else(|| load_config(data_dir).and_then(|c| c.client_secret));
+
+        let client = build_http_client()?;
+        let mut form = vec![
+            ("client_id", client_id),
+            ("refresh_token", refresh),
+            ("grant_type", "refresh_token".to_string()),
+        ];
+        if let Some(secret) = client_secret.filter(|s| !s.is_empty()) {
+            form.push(("client_secret", secret));
+        }
+
+        let token_resp: TokenResponse = client
+            .post("https://oauth2.googleapis.com/token")
+            .form(&form)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        let new_expires = now_ms() + token_resp.expires_in.unwrap_or(3600) * 1000;
+        st.update_gdrive_account_tokens(
+            &target_acc.id,
+            &token_resp.access_token,
+            token_resp.refresh_token.as_deref(),
+            new_expires,
+        )?;
+        if target_acc.is_active {
+            if let Ok(Some(refreshed)) = st.get_gdrive_account(&target_acc.id) {
+                mirror_active_account_to_session(data_dir, Some(&refreshed));
+            }
+        }
+        return Ok((token_resp.access_token, Some(target_acc.id)));
+    }
+
+    ensure_fresh_legacy_token(data_dir).await.map(|t| (t, None))
+}
+
+async fn ensure_fresh_legacy_token(data_dir: &Path) -> Result<String> {
     let mut sess = load_session(data_dir).context("尚未登入 Google 帳號")?;
     if now_ms() + 60_000 < sess.expires_at_ms {
         return Ok(sess.access_token);
@@ -713,7 +964,39 @@ pub async fn list_gdrive_files_paged(
     page_size: Option<u32>,
     _system_proxy: Option<&str>,
 ) -> Result<(Vec<GdriveFileItem>, Option<String>)> {
-    let token = ensure_fresh_access_token(data_dir, _system_proxy).await?;
+    list_gdrive_files_paged_for_account(
+        data_dir,
+        None,
+        None,
+        folder_id,
+        search,
+        scope,
+        match_mode,
+        order_by,
+        page_token,
+        page_size,
+        _system_proxy,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn list_gdrive_files_paged_for_account(
+    data_dir: &Path,
+    storage: Option<&Storage>,
+    account_id: Option<&str>,
+    folder_id: Option<&str>,
+    search: Option<&str>,
+    scope: RemoteSearchScope,
+    match_mode: RemoteMatchMode,
+    order_by: &str,
+    page_token: Option<&str>,
+    page_size: Option<u32>,
+    _system_proxy: Option<&str>,
+) -> Result<(Vec<GdriveFileItem>, Option<String>)> {
+    let (token, _) =
+        ensure_fresh_access_token_for_account(data_dir, storage, account_id, _system_proxy)
+            .await?;
     let client = build_http_client()?;
 
     let q = build_gdrive_list_query(folder_id, search, scope, match_mode);
@@ -760,9 +1043,35 @@ pub async fn browse_gdrive_recursive(
     max_items: usize,
     _system_proxy: Option<&str>,
 ) -> Result<(Vec<(GdriveFileItem, String)>, bool)> {
+    browse_gdrive_recursive_for_account(
+        data_dir,
+        None,
+        None,
+        folder_id,
+        order_by,
+        max_depth,
+        max_items,
+        _system_proxy,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn browse_gdrive_recursive_for_account(
+    data_dir: &Path,
+    storage: Option<&Storage>,
+    account_id: Option<&str>,
+    folder_id: Option<&str>,
+    order_by: &str,
+    max_depth: usize,
+    max_items: usize,
+    _system_proxy: Option<&str>,
+) -> Result<(Vec<(GdriveFileItem, String)>, bool)> {
     let depth_cap = max_depth.clamp(1, 6);
     let item_cap = max_items.clamp(1, 3000);
-    let token = ensure_fresh_access_token(data_dir, _system_proxy).await?;
+    let (token, _) =
+        ensure_fresh_access_token_for_account(data_dir, storage, account_id, _system_proxy)
+            .await?;
     let client = build_http_client()?;
     let sem = Arc::new(Semaphore::new(4));
 
@@ -906,7 +1215,19 @@ pub async fn get_gdrive_file_meta(
     file_id: &str,
     _system_proxy: Option<&str>,
 ) -> Result<GdriveFileItem> {
-    let token = ensure_fresh_access_token(data_dir, _system_proxy).await?;
+    get_gdrive_file_meta_for_account(data_dir, None, None, file_id, _system_proxy).await
+}
+
+pub async fn get_gdrive_file_meta_for_account(
+    data_dir: &Path,
+    storage: Option<&Storage>,
+    account_id: Option<&str>,
+    file_id: &str,
+    _system_proxy: Option<&str>,
+) -> Result<GdriveFileItem> {
+    let (token, _) =
+        ensure_fresh_access_token_for_account(data_dir, storage, account_id, _system_proxy)
+            .await?;
     let client = build_http_client()?;
     let url = format!(
         "https://www.googleapis.com/drive/v3/files/{file_id}?supportsAllDrives=true&fields=id,name,mimeType,size,md5Checksum,sha256Checksum,modifiedTime"
@@ -929,10 +1250,33 @@ pub async fn upload_file_to_gdrive(
     folder_id: Option<&str>,
     _system_proxy: Option<&str>,
 ) -> Result<GdriveFileItem> {
+    upload_file_to_gdrive_for_account(
+        data_dir,
+        None,
+        None,
+        local_path,
+        filename,
+        folder_id,
+        _system_proxy,
+    )
+    .await
+}
+
+pub async fn upload_file_to_gdrive_for_account(
+    data_dir: &Path,
+    storage: Option<&Storage>,
+    account_id: Option<&str>,
+    local_path: &Path,
+    filename: &str,
+    folder_id: Option<&str>,
+    _system_proxy: Option<&str>,
+) -> Result<GdriveFileItem> {
     if !local_path.exists() {
         anyhow::bail!("找不到本機檔案：{}", local_path.display());
     }
-    let token = ensure_fresh_access_token(data_dir, _system_proxy).await?;
+    let (token, _) =
+        ensure_fresh_access_token_for_account(data_dir, storage, account_id, _system_proxy)
+            .await?;
     let client = build_http_client()?;
 
     let mut meta = serde_json::json!({ "name": filename });
@@ -1049,6 +1393,16 @@ pub async fn resolve_gdrive_folder_spec(
     spec: Option<&str>,
     _system_proxy: Option<&str>,
 ) -> Result<Option<String>> {
+    resolve_gdrive_folder_spec_for_account(data_dir, None, None, spec, _system_proxy).await
+}
+
+pub async fn resolve_gdrive_folder_spec_for_account(
+    data_dir: &Path,
+    storage: Option<&Storage>,
+    account_id: Option<&str>,
+    spec: Option<&str>,
+    _system_proxy: Option<&str>,
+) -> Result<Option<String>> {
     let raw = spec.map(str::trim).unwrap_or("");
     if raw.is_empty() || raw == "root" {
         return Ok(None);
@@ -1077,7 +1431,9 @@ pub async fn resolve_gdrive_folder_spec(
         });
     }
 
-    let token = ensure_fresh_access_token(data_dir, _system_proxy).await?;
+    let (token, _) =
+        ensure_fresh_access_token_for_account(data_dir, storage, account_id, _system_proxy)
+            .await?;
     let client = build_http_client()?;
     let cache = AsyncMutex::new(HashMap::new());
     let mut cur = base_parent;
@@ -1123,11 +1479,39 @@ pub async fn upload_paths_to_gdrive(
     progress: Option<Arc<RwLock<WebDavUploadProgress>>>,
     system_proxy: Option<&str>,
 ) -> Result<BatchUploadResult> {
+    upload_paths_to_gdrive_for_account(
+        data_dir,
+        None,
+        None,
+        local_paths,
+        root_folder_id,
+        concurrency,
+        overwrite,
+        progress,
+        system_proxy,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upload_paths_to_gdrive_for_account(
+    data_dir: &Path,
+    storage: Option<&Storage>,
+    account_id: Option<&str>,
+    local_paths: &[String],
+    root_folder_id: Option<&str>,
+    concurrency: usize,
+    overwrite: bool,
+    progress: Option<Arc<RwLock<WebDavUploadProgress>>>,
+    system_proxy: Option<&str>,
+) -> Result<BatchUploadResult> {
     let items = crate::platform::collect_local_upload_items(local_paths)?;
     if items.is_empty() {
         anyhow::bail!("所選路徑中沒有可上傳的檔案");
     }
-    let token = ensure_fresh_access_token(data_dir, system_proxy).await?;
+    let (token, _) =
+        ensure_fresh_access_token_for_account(data_dir, storage, account_id, system_proxy)
+            .await?;
     let client = build_http_client()?;
     let threads = concurrency.clamp(1, 16);
     let total_files = items.len();
@@ -1528,6 +1912,68 @@ pub async fn expand_gdrive_folder(
     })
 }
 
+/// Initiates a Google Drive Resumable Upload session URI for zero-disk cloud-to-cloud streaming (#03).
+pub async fn init_gdrive_resumable_upload_session(
+    data_dir: &Path,
+    storage: Option<&Storage>,
+    account_id: Option<&str>,
+    filename: &str,
+    folder_id_or_spec: Option<&str>,
+    overwrite: bool,
+    system_proxy: Option<&str>,
+) -> Result<String> {
+    let (token, _) =
+        ensure_fresh_access_token_for_account(data_dir, storage, account_id, system_proxy)
+            .await?;
+    let resolved_folder = resolve_gdrive_folder_spec_for_account(
+        data_dir,
+        storage,
+        account_id,
+        folder_id_or_spec,
+        system_proxy,
+    )
+    .await?;
+    let parent_id = resolved_folder.as_deref().unwrap_or("root");
+    let client = build_http_client()?;
+
+    let existing_id = find_existing_gdrive_file(&client, &token, parent_id, filename).await;
+    if existing_id.is_some() && !overwrite {
+        anyhow::bail!("Google Drive 目標資料夾已存在同名檔案（未啟用覆蓋）：{filename}");
+    }
+
+    let init_resp = if let Some(fid) = existing_id {
+        client
+            .patch(format!(
+                "https://www.googleapis.com/upload/drive/v3/files/{fid}?uploadType=resumable&supportsAllDrives=true&fields=id,name,size"
+            ))
+            .bearer_auth(&token)
+            .header("Content-Type", "application/json; charset=UTF-8")
+            .json(&serde_json::json!({ "name": filename }))
+            .send()
+            .await?
+    } else {
+        let mut meta = serde_json::json!({ "name": filename });
+        if parent_id != "root" {
+            meta["parents"] = serde_json::json!([parent_id]);
+        }
+        client
+            .post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,size")
+            .bearer_auth(&token)
+            .header("Content-Type", "application/json; charset=UTF-8")
+            .json(&meta)
+            .send()
+            .await?
+    }
+    .error_for_status()?;
+
+    init_resp
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .context("Google Drive 未回傳 Resumable Upload URI")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1600,5 +2046,36 @@ mod tests {
         let opt = resolve_gdrive_export_target("application/vnd.google-apps.document", Some("docx")).unwrap();
         assert_eq!(opt.format, "docx");
         assert!(gdrive_export_url("doc1", &opt.mime_type).contains("/files/doc1/export?mimeType="));
+    }
+
+    #[test]
+    fn test_migrate_legacy_gdrive_session_to_storage() {
+        let tmp = std::env::temp_dir().join(format!("fluxget_gdmig_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let st = Storage::open(&tmp.join("fluxget.sqlite3")).unwrap();
+
+        save_config(&tmp, "legacy_client", Some("legacy_secret".to_string())).unwrap();
+        save_session_protected(
+            &tmp,
+            &GdriveSession {
+                access_token: "legacy_at".to_string(),
+                refresh_token: Some("legacy_rt".to_string()),
+                expires_at_ms: 123_456_789,
+                email: Some("legacy@example.com".to_string()),
+                display_name: Some("Legacy User".to_string()),
+                storage_limit: Some(5000),
+                storage_usage: Some(1234),
+            },
+        )
+        .unwrap();
+
+        migrate_legacy_gdrive_if_needed(&tmp, &st);
+        let status = get_status_with_storage(&tmp, &st);
+        assert!(status.signed_in);
+        assert_eq!(status.email.as_deref(), Some("legacy@example.com"));
+        assert_eq!(status.accounts.len(), 1);
+        assert_eq!(status.active_account_id.as_deref(), Some(status.accounts[0].id.as_str()));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

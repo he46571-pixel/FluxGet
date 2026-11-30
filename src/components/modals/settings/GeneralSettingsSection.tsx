@@ -306,6 +306,58 @@ export const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
           />
           點擊右上角關閉按鈕 (X) 時總是縮小到右下角系統列常駐（未勾選＝僅於下載進行中才縮到系統列）
         </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={form.interactiveToastEnabled ?? true}
+            onChange={(e) => setForm({ ...form, interactiveToastEnabled: e.target.checked })}
+          />
+          下載完成發送 Windows 互動式系統通知 Toast（支援一鍵「開啟檔案／資料夾」）
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={form.autoFullscreenQuietMode ?? true}
+            onChange={(e) => setForm({ ...form, autoFullscreenQuietMode: e.target.checked })}
+          />
+          全螢幕遊戲／簡報自動安靜模式（自動靜音通知並依設定比例暫時限速）
+        </label>
+        {(form.autoFullscreenQuietMode ?? true) && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', paddingLeft: '22px', color: 'var(--text-secondary)' }}>
+            <span>全螢幕期間限速比例 (對全域速限)：</span>
+            <input
+              type="range"
+              min={5}
+              max={100}
+              step={5}
+              value={form.fullscreenThrottlePercent ?? 20}
+              onChange={(e) =>
+                setForm({ ...form, fullscreenThrottlePercent: Number(e.target.value) })
+              }
+              className="range-slider"
+              style={{ maxWidth: '150px' }}
+            />
+            <span className="num-tabular" style={{ fontWeight: 600 }}>
+              {form.fullscreenThrottlePercent ?? 20}%
+            </span>
+          </div>
+        )}
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={form.defenderScanEnabled ?? true}
+            onChange={(e) => setForm({ ...form, defenderScanEnabled: e.target.checked })}
+          />
+          下載完成自動呼叫 Windows Defender 掃描執行檔／腳本／壓縮包 (MpCmdRun)
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={form.motwEnabled ?? true}
+            onChange={(e) => setForm({ ...form, motwEnabled: e.target.checked })}
+          />
+          為下載檔案寫入網路來源標記 MOTW (:Zone.Identifier) 以觸發系統安全防護
+        </label>
       </div>
     </>
   );

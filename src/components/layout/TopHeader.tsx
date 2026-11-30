@@ -3,6 +3,7 @@ import {
   BarChart3,
   Cloud,
   Download,
+  FolderSync,
   Gauge,
   Globe,
   HardDrive,
@@ -19,6 +20,7 @@ import {
   Sun,
   Table2,
   Video,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import {
@@ -41,6 +43,8 @@ export const TopHeader: React.FC = () => {
   const btActiveCount = useDownloadStore((s) => s.btActiveCount);
   const btDownloadSpeedBps = useDownloadStore((s) => s.btDownloadSpeedBps);
   const btUploadSpeedBps = useDownloadStore((s) => s.btUploadSpeedBps);
+  const cloudTransfers = useDownloadStore((s) => s.cloudTransfers);
+  const fullscreenQuietActive = useDownloadStore((s) => s.fullscreenQuietActive);
   const platform = useDownloadStore((s) => s.platform);
 
   const setViewMode = useDownloadStore((s) => s.setViewMode);
@@ -55,6 +59,7 @@ export const TopHeader: React.FC = () => {
   const setBundleModalOpen = useDownloadStore((s) => s.setBundleModalOpen);
   const setGoogleDriveOpen = useDownloadStore((s) => s.setGoogleDriveOpen);
   const setWebdavOpen = useDownloadStore((s) => s.setWebdavOpen);
+  const setCloudExplorerOpen = useDownloadStore((s) => s.setCloudExplorerOpen);
   const setCloudSafetyOpen = useDownloadStore((s) => s.setCloudSafetyOpen);
   const setStatsModalOpen = useDownloadStore((s) => s.setStatsModalOpen);
   const openBtModal = useDownloadStore((s) => s.openBtModal);
@@ -68,12 +73,17 @@ export const TopHeader: React.FC = () => {
         <div>
           <h1 className="brand-title">
             FluxGet
-            <span className="mac-version-pill">{uiStyle === 'apple' ? 'macOS Style' : 'v0.5.0'}</span>
+            <span className="mac-version-pill">{uiStyle === 'apple' ? 'macOS Style' : 'v0.6.0'}</span>
           </h1>
           <div className="brand-sub">
             <span className={`status-dot ${connected ? '' : 'offline'}`} />
             <span>{connected ? 'Rust 核心連線中' : '連線中...'}</span>
             {platform && <span>· Win11 / Win10</span>}
+            {fullscreenQuietActive && (
+              <span className="badge badge-warning" style={{ fontSize: '10px', padding: '1px 6px' }} title="偵測到全螢幕遊戲／簡報，已自動靜音並限速">
+                <VolumeX size={10} /> 全螢幕勿擾中
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -226,6 +236,22 @@ export const TopHeader: React.FC = () => {
               }}
             >
               {btActiveCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          id="open-cloud-explorer-btn"
+          type="button"
+          className="btn"
+          style={{ height: '30px', padding: '0 9px', fontSize: '12px', position: 'relative' }}
+          onClick={() => setCloudExplorerOpen(true)}
+          title="統一雲端與儲存空間總管（多帳號 Google Drive / WebDAV / SMB / 雲對雲串流傳輸）"
+        >
+          <FolderSync size={14} style={{ color: 'var(--accent-primary)' }} /> 雲端總管
+          {cloudTransfers.some((ct) => ct.status === 'transferring' || ct.status === 'queued') && (
+            <span className="badge badge-accent" style={{ fontSize: '10px', padding: '0 5px' }}>
+              {cloudTransfers.filter((ct) => ct.status === 'transferring' || ct.status === 'queued').length}
             </span>
           )}
         </button>

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import {
   Activity,
+  Archive,
   Cloud,
   Copy,
   ExternalLink,
@@ -10,6 +11,7 @@ import {
   Magnet,
   Pause,
   Play,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Zap,
@@ -43,6 +45,8 @@ export const TaskContextMenu: React.FC = () => {
   const openBtModal = useDownloadStore((s) => s.openBtModal);
   const showToast = useDownloadStore((s) => s.showToast);
   const setGoogleDriveOpen = useDownloadStore((s) => s.setGoogleDriveOpen);
+  const openArchivePreview = useDownloadStore((s) => s.openArchivePreview);
+  const scanTaskDefender = useDownloadStore((s) => s.scanTaskDefender);
 
   useEffect(() => {
     if (!menu) return;
@@ -305,6 +309,46 @@ export const TaskContextMenu: React.FC = () => {
           >
             <ShieldCheck size={14} /> 計算並複製 SHA-256 校驗碼
           </button>
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={() => {
+              closeContextMenu();
+              showToast(`正在呼叫 Windows Defender 掃描「${task.filename}」...`, 'info');
+              void scanTaskDefender(task.id)
+                .then((updated) => {
+                  if (updated.defenderScanStatus === 'clean') {
+                    showToast(`🛡️ Defender 掃描安全：${task.filename}`, 'success');
+                  } else if (updated.defenderScanStatus === 'threat') {
+                    showToast(`⚠️ Defender 偵測到威脅：${task.filename}`, 'error');
+                  } else {
+                    showToast(
+                      `Defender 掃描結果：${updated.defenderScanNote || updated.defenderScanStatus || '已完成'}`,
+                      'info',
+                    );
+                  }
+                })
+                .catch((err) => showToast(`Defender 掃描失敗：${String(err)}`, 'error'));
+            }}
+          >
+            <ShieldAlert size={14} /> Windows Defender 安全掃描
+          </button>
+          {/\.(zip|tar|tgz|tar\.gz|7z)$/i.test(task.filename) && (
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                closeContextMenu();
+                openArchivePreview({
+                  mode: 'local',
+                  taskId: task.id,
+                  filename: task.filename,
+                });
+              }}
+            >
+              <Archive size={14} /> 預覽壓縮包內容與安全檢查
+            </button>
+          )}
           <button
             type="button"
             className="context-menu-item"

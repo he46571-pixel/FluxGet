@@ -17,6 +17,7 @@ import {
   Play,
   Plus,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   Video,
   Wrench,
@@ -67,6 +68,7 @@ interface TaskCardItemProps {
   onResume: (taskId: string) => void;
   onDelete: (taskId: string) => void;
   onFixError: (task: DownloadTask) => void;
+  onPreviewArchive: (task: DownloadTask) => void;
   onContextMenu: (taskId: string, x: number, y: number) => void;
 }
 
@@ -81,6 +83,7 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
     onResume,
     onDelete,
     onFixError,
+    onPreviewArchive,
     onContextMenu,
   }) => {
     const isRunning =
@@ -89,6 +92,7 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
       task.status === 'verifying';
     const canResume = task.status === 'paused' || task.status === 'error';
     const isCompleted = task.status === 'completed';
+    const isArchiveFile = /\.(zip|tar|tgz|tar\.gz|7z)$/i.test(task.filename);
     const ratio = getProgressRatio(task.downloadedBytes, task.totalBytes);
     const inTauri = isTauriRuntime();
     const errorAdvice = diagnoseTaskError(task);
@@ -188,6 +192,38 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
                           : '待上傳雲端'}
                   </span>
                 )}
+                {isCompleted && task.defenderScanStatus && task.defenderScanStatus !== 'skipped' && (
+                  <span
+                    className={`badge ${
+                      task.defenderScanStatus === 'clean'
+                        ? 'badge-success'
+                        : task.defenderScanStatus === 'threat'
+                          ? 'badge-danger'
+                          : task.defenderScanStatus === 'scanning'
+                            ? 'badge-accent'
+                            : 'badge-warning'
+                    }`}
+                    title={task.defenderScanNote ?? 'Windows Defender 安全掃描結果'}
+                  >
+                    {task.defenderScanStatus === 'threat' ? (
+                      <ShieldAlert size={11} />
+                    ) : (
+                      <ShieldCheck size={11} />
+                    )}{' '}
+                    {task.defenderScanStatus === 'clean'
+                      ? 'Defender 安全'
+                      : task.defenderScanStatus === 'threat'
+                        ? '偵測到威脅！'
+                        : task.defenderScanStatus === 'scanning'
+                          ? 'Defender 掃描中...'
+                          : 'Defender 掃描異常'}
+                  </span>
+                )}
+                {isCompleted && task.motwApplied && (
+                  <span className="badge" title="已寫入 :Zone.Identifier 網路來源安全標記 (MOTW)">
+                    <ShieldCheck size={10} /> MOTW
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -231,6 +267,16 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
                     onClick={() => void fluxClient.openTaskFile(task.id).catch(() => {})}
                   >
                     <ExternalLink size={14} />
+                  </button>
+                )}
+                {parseBtUnifiedId(task.id) === null && isArchiveFile && (
+                  <button
+                    type="button"
+                    className="btn btn-icon"
+                    title="預覽壓縮包內容與安全檢查"
+                    onClick={() => onPreviewArchive(task)}
+                  >
+                    <Archive size={14} />
                   </button>
                 )}
                 <button
@@ -388,6 +434,11 @@ export const BasicCardListView: React.FC<BasicCardListViewProps> = ({ tasks }) =
   const openRefreshUrlModal = useDownloadStore((s) => s.openRefreshUrlModal);
   const setWebdavOpen = useDownloadStore((s) => s.setWebdavOpen);
   const setSettingsModalOpen = useDownloadStore((s) => s.setSettingsModalOpen);
+  const openArchivePreview = useDownloadStore((s) => s.openArchivePreview);
+
+  const handlePreviewArchive = (task: DownloadTask) => {
+    openArchivePreview({ mode: 'local', taskId: task.id, filename: task.filename });
+  };
 
   const handleFixError = (task: DownloadTask) => {
     const advice = diagnoseTaskError(task);
@@ -525,6 +576,7 @@ export const BasicCardListView: React.FC<BasicCardListViewProps> = ({ tasks }) =
                   onResume={(id) => void resumeTask(id)}
                   onDelete={(id) => openDeleteConfirm([id])}
                   onFixError={handleFixError}
+                  onPreviewArchive={handlePreviewArchive}
                   onContextMenu={openContextMenu}
                 />
               </div>
@@ -549,6 +601,7 @@ export const BasicCardListView: React.FC<BasicCardListViewProps> = ({ tasks }) =
           onResume={(id) => void resumeTask(id)}
           onDelete={(id) => openDeleteConfirm([id])}
           onFixError={handleFixError}
+          onPreviewArchive={handlePreviewArchive}
           onContextMenu={openContextMenu}
         />
       ))}

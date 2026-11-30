@@ -240,6 +240,18 @@ mod imp {
         ) -> i32;
     }
 
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
+    }
+
+    /// Returns `true` when Windows reports fullscreen D3D game, presentation mode, or busy state (#11).
+    pub fn is_fullscreen_or_game_active() -> bool {
+        let mut state: i32 = 0;
+        let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+        hr == 0 && matches!(state, 2 | 3 | 4)
+    }
+
     /// Prevents Windows from entering sleep while downloads are active (#14 Wake Lock).
     pub fn set_prevent_sleep(prevent: bool) {
         unsafe {
@@ -314,10 +326,15 @@ mod imp {
     pub fn get_available_disk_space(_dir: &std::path::Path) -> Option<u64> {
         None
     }
+
+    pub fn is_fullscreen_or_game_active() -> bool {
+        false
+    }
 }
 
 pub use imp::{
-    detect_platform_info, detect_system_proxy, get_available_disk_space, set_prevent_sleep,
+    detect_platform_info, detect_system_proxy, get_available_disk_space,
+    is_fullscreen_or_game_active, set_prevent_sleep,
 };
 
 /// RAII Wake Lock guard (#06): holds Windows `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`
@@ -687,6 +704,215 @@ pub fn read_file_as_base64(path: &Path) -> anyhow::Result<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+#[derive(Debug, Clone)]
+pub struct DefenderScanOutcome {
+    pub status: String, // "clean" | "threat" | "skipped" | "error"
+    pub note: String,
+}
+
+pub fn is_defender_scannable_filename(filename: &str) -> bool {
+    let ext = filename
+        .trim()
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "exe"
+            | "msi"
+            | "msix"
+            | "appx"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "vbs"
+            | "js"
+            | "dll"
+            | "zip"
+            | "7z"
+            | "rar"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "iso"
+            | "img"
+            | "wim"
+    )
+}
+
+pub fn build_motw_zone_content(source_url: &str) -> String {
+    let clean_url: String = source_url
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .collect();
+    let host_url = url::Url::parse(clean_url.trim())
+        .ok()
+        .and_then(|u| {
+            let scheme = u.scheme();
+            let host = u.host_str()?;
+            Some(match u.port() {
+                Some(p) => format!("{scheme}://{host}:{p}/"),
+                None => format!("{scheme}://{host}/"),
+            })
+        })
+        .unwrap_or_else(|| clean_url.clone());
+
+    format!(
+        "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl={}\r\nHostUrl={}\r\n",
+        clean_url.trim(),
+        host_url
+    )
+}
+
+/// Applies NTFS Mark of the Web (`:Zone.Identifier` ADS) on Windows (#12).
+/// Returns `Ok(false)` cleanly on non-Windows or unsupported filesystems.
+pub fn apply_motw_zone_identifier(file_path: &Path, source_url: &str) -> anyhow::Result<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsString;
+        use std::io::Write;
+        if !file_path.exists() {
+            return Ok(false);
+        }
+        let mut ads_os: OsString = file_path.as_os_str().to_os_string();
+        ads_os.push(":Zone.Identifier");
+        let ads_path = PathBuf::from(ads_os);
+        let content = build_motw_zone_content(source_url);
+        let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&ads_path)
+        else {
+            return Ok(false);
+        };
+        if f.write_all(content.as_bytes()).is_err() {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (file_path, source_url);
+        Ok(false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn find_mpcmdrun_exe() -> Option<PathBuf> {
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        let p = PathBuf::from(&pf).join("Windows Defender").join("MpCmdRun.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(pd) = std::env::var("ProgramData") {
+        let platform_dir = PathBuf::from(&pd)
+            .join("Microsoft")
+            .join("Windows Defender")
+            .join("Platform");
+        if let Ok(rd) = std::fs::read_dir(&platform_dir) {
+            let mut candidates: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path().join("MpCmdRun.exe"))
+                .filter(|p| p.is_file())
+                .collect();
+            candidates.sort();
+            if let Some(latest) = candidates.pop() {
+                return Some(latest);
+            }
+        }
+    }
+    None
+}
+
+/// Scans a completed file with Windows Defender (`MpCmdRun.exe -Scan -ScanType 3 -File <path> -DisableRemediation`) (#12).
+pub fn scan_file_with_defender(file_path: &Path) -> DefenderScanOutcome {
+    if !file_path.exists() {
+        return DefenderScanOutcome {
+            status: "error".to_string(),
+            note: format!("找不到待掃描檔案：{}", file_path.display()),
+        };
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let Some(exe) = find_mpcmdrun_exe() else {
+            return DefenderScanOutcome {
+                status: "skipped".to_string(),
+                note: "系統未找到 Windows Defender (MpCmdRun.exe)，已略過掃描".to_string(),
+            };
+        };
+
+        let mut child = match std::process::Command::new(&exe)
+            .args(["-Scan", "-ScanType", "3", "-File"])
+            .arg(file_path)
+            .arg("-DisableRemediation")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return DefenderScanOutcome {
+                    status: "error".to_string(),
+                    note: format!("無法啟動 Windows Defender 掃描程序：{e}"),
+                };
+            }
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err("Windows Defender 掃描逾時（超過 60 秒）".to_string());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Err(e) => break Err(format!("等候 Defender 掃描結果失敗：{e}")),
+            }
+        };
+
+        match status {
+            Ok(st) => match st.code() {
+                Some(0) => DefenderScanOutcome {
+                    status: "clean".to_string(),
+                    note: "Windows Defender 掃描完成：未發現威脅".to_string(),
+                },
+                Some(2) => DefenderScanOutcome {
+                    status: "threat".to_string(),
+                    note: "⚠️ Windows Defender 偵測到潛在威脅！請勿執行該檔案".to_string(),
+                },
+                code => DefenderScanOutcome {
+                    status: "error".to_string(),
+                    note: format!("Windows Defender 回傳非預期狀態碼 ({code:?})"),
+                },
+            },
+            Err(err_msg) => DefenderScanOutcome {
+                status: "error".to_string(),
+                note: err_msg,
+            },
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        DefenderScanOutcome {
+            status: "skipped".to_string(),
+            note: "僅支援於 Windows 系統執行 Windows Defender 掃描".to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,5 +924,18 @@ mod tests {
         guard.release();
         assert!(!guard.is_active());
         drop(guard);
+    }
+
+    #[test]
+    fn test_motw_zone_content_and_defender_ext_filter() {
+        let content = build_motw_zone_content("https://dl.example.com/app/setup.exe?a=1\r\nEvil=1");
+        assert!(content.contains("[ZoneTransfer]\r\nZoneId=3\r\n"));
+        assert!(content.contains("HostUrl=https://dl.example.com/\r\n"));
+        assert!(!content.contains("\nEvil=1"));
+
+        assert!(is_defender_scannable_filename("installer.EXE"));
+        assert!(is_defender_scannable_filename("bundle.tar.gz"));
+        assert!(!is_defender_scannable_filename("document.pdf"));
+        assert!(!is_fullscreen_or_game_active());
     }
 }

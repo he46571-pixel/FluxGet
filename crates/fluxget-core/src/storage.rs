@@ -1,7 +1,7 @@
 use crate::models::{
-    AutoUploadTarget, Category, DownloadTask, DuplicateAction, EngineSettings, MediaTaskOptions,
-    SegmentSnapshot, SegmentState, SiteProfile, TaskStatus, UpdateChannel, UploadRecord,
-    DEFAULT_CONNECTIONS,
+    AutoUploadTarget, Category, DownloadTask, DuplicateAction, EngineSettings, GdriveAccountRecord,
+    MediaTaskOptions, SegmentSnapshot, SegmentState, SiteProfile, TaskStatus, UpdateChannel,
+    UploadRecord, DEFAULT_CONNECTIONS,
 };
 use crate::platform::{default_download_dir, dpapi_protect_string, dpapi_unprotect_string};
 use anyhow::{Context, Result};
@@ -133,6 +133,22 @@ impl Storage {
                 enabled INTEGER NOT NULL DEFAULT 1,
                 updated_at_ms INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS gdrive_accounts (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL DEFAULT '',
+                display_name TEXT NOT NULL DEFAULT '',
+                client_id TEXT NOT NULL DEFAULT '',
+                client_secret TEXT,
+                access_token TEXT NOT NULL DEFAULT '',
+                refresh_token TEXT,
+                expires_at_ms INTEGER NOT NULL DEFAULT 0,
+                storage_limit INTEGER,
+                storage_usage INTEGER,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
             ",
         )?;
 
@@ -148,6 +164,9 @@ impl Storage {
             "ALTER TABLE tasks ADD COLUMN network_interrupted INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN defender_scan_status TEXT", []);
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN defender_scan_note TEXT", []);
+        let _ = conn.execute("ALTER TABLE tasks ADD COLUMN motw_applied INTEGER", []);
 
         // Crash recovery: transition interrupted active tasks to Paused while preserving exact byte offsets
         conn.execute(
@@ -223,6 +242,11 @@ impl Storage {
             slow_tail_ejection_enabled: true,
             auto_resume_on_network_recovery: true,
             update_channel: UpdateChannel::Stable,
+            interactive_toast_enabled: true,
+            auto_fullscreen_quiet_mode: true,
+            fullscreen_throttle_percent: 20,
+            defender_scan_enabled: true,
+            motw_enabled: true,
         };
         let serialized = serde_json::to_string(&defaults)?;
         conn.execute(
@@ -249,6 +273,7 @@ impl Storage {
         let headers_json = serde_json::to_string(&task.headers).unwrap_or_else(|_| "{}".to_string());
         let sha_verified_int = task.sha256_verified.map(|b| if b { 1i32 } else { 0i32 });
         let hash_verified_int = task.hash_verified.map(|b| if b { 1i32 } else { 0i32 });
+        let motw_applied_int = task.motw_applied.map(|b| if b { 1i32 } else { 0i32 });
         let media_options_json: Option<String> = task
             .media_options
             .as_ref()
@@ -270,7 +295,8 @@ impl Storage {
                 anti_ban_triggered, anti_ban_note, dynamic_splits_count,
                 error_message, created_at_ms, completed_at_ms, media_options_json,
                 auto_upload_json, auto_upload_status, auto_upload_note,
-                expected_hash, computed_hash, hash_verified, hash_algorithm, network_interrupted
+                expected_hash, computed_hash, hash_verified, hash_algorithm, network_interrupted,
+                defender_scan_status, defender_scan_note, motw_applied
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12,
@@ -281,7 +307,8 @@ impl Storage {
                 ?24, ?25, ?26,
                 ?27, ?28, ?29, ?30,
                 ?31, ?32, ?33,
-                ?34, ?35, ?36, ?37, ?38
+                ?34, ?35, ?36, ?37, ?38,
+                ?39, ?40, ?41
             )
             ON CONFLICT(id) DO UPDATE SET
                 url = excluded.url,
@@ -319,7 +346,10 @@ impl Storage {
                 computed_hash = excluded.computed_hash,
                 hash_verified = excluded.hash_verified,
                 hash_algorithm = excluded.hash_algorithm,
-                network_interrupted = excluded.network_interrupted
+                network_interrupted = excluded.network_interrupted,
+                defender_scan_status = excluded.defender_scan_status,
+                defender_scan_note = excluded.defender_scan_note,
+                motw_applied = excluded.motw_applied
             ",
             params![
                 task.id,
@@ -360,6 +390,9 @@ impl Storage {
                 hash_verified_int,
                 task.hash_algorithm,
                 task.network_interrupted as i32,
+                task.defender_scan_status,
+                task.defender_scan_note,
+                motw_applied_int,
             ],
         )?;
 
@@ -447,7 +480,8 @@ impl Storage {
                 anti_ban_triggered, anti_ban_note, dynamic_splits_count,
                 error_message, created_at_ms, completed_at_ms, media_options_json,
                 auto_upload_json, auto_upload_status, auto_upload_note,
-                expected_hash, computed_hash, hash_verified, hash_algorithm, network_interrupted
+                expected_hash, computed_hash, hash_verified, hash_algorithm, network_interrupted,
+                defender_scan_status, defender_scan_note, motw_applied
              FROM tasks ORDER BY created_at_ms DESC",
         )?;
 
@@ -464,6 +498,7 @@ impl Storage {
             let auto_upload: Option<AutoUploadTarget> =
                 auto_upload_json.and_then(|s| serde_json::from_str(&s).ok());
             let hash_ver: Option<i32> = row.get(35)?;
+            let motw_int: Option<i32> = row.get(40)?;
 
             Ok(DownloadTask {
                 id,
@@ -508,6 +543,9 @@ impl Storage {
                 auto_upload,
                 auto_upload_status: row.get(31)?,
                 auto_upload_note: row.get(32)?,
+                defender_scan_status: row.get(38)?,
+                defender_scan_note: row.get(39)?,
+                motw_applied: motw_int.map(|v| v != 0),
             })
         })?;
 
@@ -791,6 +829,204 @@ impl Storage {
         conn.execute("DELETE FROM site_profiles WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    pub fn list_gdrive_accounts(&self) -> Result<Vec<GdriveAccountRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, email, display_name, client_id, client_secret, access_token,
+                    refresh_token, expires_at_ms, storage_limit, storage_usage,
+                    is_active, created_at_ms, updated_at_ms
+             FROM gdrive_accounts
+             ORDER BY is_active DESC, updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let cs_raw: Option<String> = row.get(4)?;
+            let cs = cs_raw
+                .map(|s| dpapi_unprotect_string(&s))
+                .filter(|s| !s.is_empty());
+            let at_raw: String = row.get(5)?;
+            let at = dpapi_unprotect_string(&at_raw);
+            let rt_raw: Option<String> = row.get(6)?;
+            let rt = rt_raw
+                .map(|s| dpapi_unprotect_string(&s))
+                .filter(|s| !s.is_empty());
+            Ok(GdriveAccountRecord {
+                id: row.get(0)?,
+                email: row.get(1)?,
+                display_name: row.get(2)?,
+                client_id: row.get(3)?,
+                client_secret: cs,
+                access_token: at,
+                refresh_token: rt,
+                expires_at_ms: row.get::<_, i64>(7)?.max(0) as u64,
+                storage_limit: row.get::<_, Option<i64>>(8)?.map(|v| v.max(0) as u64),
+                storage_usage: row.get::<_, Option<i64>>(9)?.map(|v| v.max(0) as u64),
+                is_active: row.get::<_, i32>(10)? != 0,
+                created_at_ms: row.get::<_, i64>(11)?.max(0) as u64,
+                updated_at_ms: row.get::<_, i64>(12)?.max(0) as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_gdrive_account(&self, id: &str) -> Result<Option<GdriveAccountRecord>> {
+        Ok(self
+            .list_gdrive_accounts()?
+            .into_iter()
+            .find(|a| a.id == id))
+    }
+
+    pub fn get_active_gdrive_account(&self) -> Result<Option<GdriveAccountRecord>> {
+        let list = self.list_gdrive_accounts()?;
+        Ok(list
+            .iter()
+            .find(|a| a.is_active)
+            .cloned()
+            .or_else(|| list.into_iter().next()))
+    }
+
+    pub fn upsert_gdrive_account(&self, mut acc: GdriveAccountRecord) -> Result<GdriveAccountRecord> {
+        let now = crate::coordinator::now_ms();
+        if acc.id.trim().is_empty() {
+            acc.id = uuid::Uuid::new_v4().to_string();
+        } else {
+            acc.id = acc.id.trim().to_string();
+        }
+        if acc.created_at_ms == 0 {
+            acc.created_at_ms = now;
+        }
+        acc.updated_at_ms = now;
+
+        let cs_enc = acc
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(dpapi_protect_string);
+        let at_enc = dpapi_protect_string(&acc.access_token);
+        let rt_enc = acc
+            .refresh_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(dpapi_protect_string);
+
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        if acc.is_active {
+            tx.execute("UPDATE gdrive_accounts SET is_active = 0", [])?;
+        }
+        tx.execute(
+            "INSERT INTO gdrive_accounts (
+                id, email, display_name, client_id, client_secret, access_token,
+                refresh_token, expires_at_ms, storage_limit, storage_usage,
+                is_active, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(id) DO UPDATE SET
+                email = excluded.email,
+                display_name = excluded.display_name,
+                client_id = excluded.client_id,
+                client_secret = COALESCE(excluded.client_secret, gdrive_accounts.client_secret),
+                access_token = excluded.access_token,
+                refresh_token = COALESCE(excluded.refresh_token, gdrive_accounts.refresh_token),
+                expires_at_ms = excluded.expires_at_ms,
+                storage_limit = excluded.storage_limit,
+                storage_usage = excluded.storage_usage,
+                is_active = excluded.is_active,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                acc.id,
+                acc.email,
+                acc.display_name,
+                acc.client_id,
+                cs_enc,
+                at_enc,
+                rt_enc,
+                acc.expires_at_ms as i64,
+                acc.storage_limit.map(|v| v as i64),
+                acc.storage_usage.map(|v| v as i64),
+                acc.is_active as i32,
+                acc.created_at_ms as i64,
+                acc.updated_at_ms as i64,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(acc)
+    }
+
+    pub fn set_active_gdrive_account(&self, id: &str) -> Result<GdriveAccountRecord> {
+        {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            let updated = tx.execute(
+                "UPDATE gdrive_accounts SET is_active = CASE WHEN id = ?1 THEN 1 ELSE 0 END",
+                params![id],
+            )?;
+            let exists: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM gdrive_accounts WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            if exists == 0 || updated == 0 {
+                anyhow::bail!("找不到指定的 Google Drive 帳號: {id}");
+            }
+            tx.commit()?;
+        }
+        self.get_gdrive_account(id)?
+            .context("切換 Google Drive 帳號後無法載入資料")
+    }
+
+    pub fn update_gdrive_account_tokens(
+        &self,
+        id: &str,
+        access_token: &str,
+        refresh_token: Option<&str>,
+        expires_at_ms: u64,
+    ) -> Result<()> {
+        let now = crate::coordinator::now_ms();
+        let at_enc = dpapi_protect_string(access_token);
+        let rt_enc = refresh_token
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(dpapi_protect_string);
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE gdrive_accounts
+             SET access_token = ?2,
+                 refresh_token = COALESCE(?3, refresh_token),
+                 expires_at_ms = ?4,
+                 updated_at_ms = ?5
+             WHERE id = ?1",
+            params![id, at_enc, rt_enc, expires_at_ms as i64, now as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_gdrive_account(&self, id: &str) -> Result<Option<GdriveAccountRecord>> {
+        {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM gdrive_accounts WHERE id = ?1", params![id])?;
+            let active_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM gdrive_accounts WHERE is_active = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            if active_count == 0 {
+                tx.execute(
+                    "UPDATE gdrive_accounts SET is_active = 1
+                     WHERE id = (SELECT id FROM gdrive_accounts ORDER BY updated_at_ms DESC LIMIT 1)",
+                    [],
+                )?;
+            }
+            tx.commit()?;
+        }
+        self.get_active_gdrive_account()
+    }
 }
 
 #[cfg(test)]
@@ -846,6 +1082,70 @@ mod tests {
         st.invalidate_remote_cache("gdrive", None)?;
         assert!(st.get_remote_cache("gdrive|root", 2000)?.is_none());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn test_gdrive_accounts_multi_crud_and_active_fallback() -> Result<()> {
+        let tmp = std::env::temp_dir().join(format!("fluxget_gdacc_{}", uuid::Uuid::new_v4()));
+        let db = tmp.join("fluxget.sqlite3");
+        let st = Storage::open(&db)?;
+
+        let a1 = st.upsert_gdrive_account(GdriveAccountRecord {
+            id: "acc_1".to_string(),
+            email: "one@example.com".to_string(),
+            display_name: "Account One".to_string(),
+            client_id: "cid_1".to_string(),
+            client_secret: Some("sec_1".to_string()),
+            access_token: "at_1".to_string(),
+            refresh_token: Some("rt_1".to_string()),
+            expires_at_ms: 9_999_999,
+            storage_limit: Some(1000),
+            storage_usage: Some(250),
+            is_active: true,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        })?;
+        assert_eq!(a1.id, "acc_1");
+
+        let _a2 = st.upsert_gdrive_account(GdriveAccountRecord {
+            id: "acc_2".to_string(),
+            email: "two@example.com".to_string(),
+            display_name: "Account Two".to_string(),
+            client_id: "cid_2".to_string(),
+            client_secret: None,
+            access_token: "at_2".to_string(),
+            refresh_token: Some("rt_2".to_string()),
+            expires_at_ms: 8_888_888,
+            storage_limit: None,
+            storage_usage: None,
+            is_active: true,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        })?;
+
+        let list = st.list_gdrive_accounts()?;
+        assert_eq!(list.len(), 2);
+        let active = st.get_active_gdrive_account()?.unwrap();
+        assert_eq!(active.id, "acc_2");
+        assert_eq!(active.access_token, "at_2");
+
+        let switched = st.set_active_gdrive_account("acc_1")?;
+        assert!(switched.is_active);
+        assert_eq!(switched.client_secret.as_deref(), Some("sec_1"));
+        assert_eq!(st.get_active_gdrive_account()?.unwrap().id, "acc_1");
+
+        st.update_gdrive_account_tokens("acc_1", "at_1_new", None, 11_111_111)?;
+        let refreshed = st.get_gdrive_account("acc_1")?.unwrap();
+        assert_eq!(refreshed.access_token, "at_1_new");
+        assert_eq!(refreshed.refresh_token.as_deref(), Some("rt_1"));
+
+        let fallback = st.delete_gdrive_account("acc_1")?.unwrap();
+        assert_eq!(fallback.id, "acc_2");
+        assert!(fallback.is_active);
+
+        assert!(st.delete_gdrive_account("acc_2")?.is_none());
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(())
     }

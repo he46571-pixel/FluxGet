@@ -1,5 +1,24 @@
 # FluxGet 極流下載器 — 開發變更紀錄 (CHANGELOG)
 
+## [v0.6.0] - 2026-11-30（多帳號雲端總管 ＋ 跨雲無落地串流直傳 ＋ WinRT 互動通知與遊戲勿擾 ＋ 安全掃描與壓縮包預檢）
+
+### 核心引擎強化：多帳號 Google Drive、跨雲串流、遊戲勿擾、安全掃描與壓縮包預檢 (`crates/fluxget-core/`)
+- **#02 多帳號 Google Drive 與統一目標列舉 (`storage.rs`, `gdrive.rs`, `engine/`)**：新增 DPAPI 加密保護之 `gdrive_accounts` 資料表與 v0.5 `gdrive_session.json` 自動遷移，支援多組 Google 帳號即時切換、移除與 `accountId` 隔離瀏覽／上下傳。
+- **#03 跨雲無落地串流直傳引擎 (`cloud_transfer.rs`, `webdav.rs`)**：透過有界 `mpsc(16)` 記憶體管道串接 `gdrive` / `webdav` / `http` 來源至 `gdrive` Resumable Upload 或 `webdav` PUT，全程零本機 SSD 暫存並支援即時進度廣播與取消。
+- **#11 全螢幕／遊戲勿擾偵測 (`platform.rs`, `engine/telemetry.rs`)**：透過 Win32 `SHQueryUserNotificationState` 自動偵測全螢幕遊戲／簡報狀態，自動靜音通知並依設定比例暫時節流下載頻寬。
+- **#12 Windows Defender 掃毒與 MOTW 安全標記 (`platform.rs`, `engine/task_lifecycle.rs`)**：下載完成自動寫入 `:Zone.Identifier` NTFS ADS，並針對執行檔／壓縮包／腳本觸發 `MpCmdRun.exe -Scan -ScanType 3` 安全掃描（支援手動重掃）。
+- **#13 壓縮包內容預覽與偽裝警訊 (`archive_preview.rs`)**：支援下載前透過 HTTP `Range` 讀取遠端 ZIP EOCD／Zip64 中央目錄，以及下載後預覽 `.zip` / `.tar` / `.tar.gz` / `.7z` 內部樹狀結構，自動偵測雙副檔名偽裝、路徑穿越、絕對路徑、RLO 控制字元與加密項目，並將 `fluxget-core` 升版至 `0.6.0`。
+
+### Windows 原生互動式通知、URI 協定與擴充升版 (`src-tauri/src/{toast,commands,lib}.rs`, `browser-extension/`)
+- **#11 Windows 原生互動式 Toast 通知**：任務完成時透過 WinRT `ToastNotificationManager` 彈出含「開啟檔案」與「開啟資料夾」按鈕的原生通知，並於 HKCU 註冊 `fluxget://` 協定處理單實例與冷啟動回呼，自動遵循全域與全螢幕勿擾狀態。
+- **桌面殼層與擴充版號升版**：將 `src-tauri`、`fluxget-daemon` 與 `browser-extension` 版號同步升版至 `0.6.0`，並支援多帳號標示。
+
+### 統一雲端總管、跨雲直傳與壓縮包預檢介面 (`src/`)
+- **#02 統一雲端總管與多帳號切換 (`CloudExplorerModal.tsx`, `GoogleDriveModal.tsx`)**：整合 Google Drive 多帳號切換／新增／移除、WebDAV、SMB 與本機指定空間於單一介面，並串接排序搜尋與 Google Docs 匯出。
+- **#03 跨雲無落地串流直傳介面 (`CloudExplorerModal.tsx`)**：提供免經本機 SSD 暫存之雲端對雲端直傳面板，即時顯示位元組進度、傳輸速度與取消控制。
+- **#13 壓縮包內容與安全預檢彈窗 (`ArchivePreviewModal.tsx`, `DirectDownloadTab.tsx`)**：支援下載前 HTTP Range EOCD 遠端 `.zip` 預檢與下載後本地壓縮包樹狀瀏覽，高風險雙副檔名偽裝／路徑穿越／RLO 字元即時警示。
+- **#11/#12 勿擾與安全徽章 (`GeneralSettingsSection.tsx`, `BasicCardListView.tsx`, `ProDataTableView.tsx`, `TaskContextMenu.tsx`, `TopHeader.tsx`)**：新增全螢幕遊戲自動勿擾降速比例、互動式 Toast、Windows Defender 掃描與 MOTW 標記開關與狀態徽章，並將前端版號升至 `0.6.0`。
+
 ## [v0.5.0] - 2026-11-30（雲端與指定空間排序搜尋 ＋ 核心穩定性強化 ＋ 架構重構與雙軌更新器）
 
 ### 雲端硬碟與指定空間排序與精準搜尋 (#01, #04) (`crates/fluxget-core/src/remote_browse.rs`, `gdrive.rs`, `webdav.rs`, `storage.rs`)

@@ -78,6 +78,9 @@ export interface DownloadTask {
   hashVerified?: boolean | null;
   hashAlgorithm?: string | null;
   networkInterrupted?: boolean;
+  defenderScanStatus?: 'scanning' | 'clean' | 'threat' | 'skipped' | 'error' | string | null;
+  defenderScanNote?: string | null;
+  motwApplied?: boolean | null;
   antiBanTriggered: boolean;
   antiBanNote: string | null;
   dynamicSplitsCount: number;
@@ -349,6 +352,11 @@ export interface EngineSettings {
   slowTailEjectionEnabled?: boolean;
   autoResumeOnNetworkRecovery?: boolean;
   updateChannel?: UpdateChannel;
+  interactiveToastEnabled?: boolean;
+  autoFullscreenQuietMode?: boolean;
+  fullscreenThrottlePercent?: number;
+  defenderScanEnabled?: boolean;
+  motwEnabled?: boolean;
 }
 
 export interface FileHashesResult {
@@ -380,6 +388,7 @@ export interface TelemetrySnapshot {
   hostPoolActive: Record<string, number>;
   tasks: DownloadTask[];
   inspectedDetail: TaskDetailSnapshot | null;
+  fullscreenQuietActive?: boolean;
 }
 
 export interface GrabbedLinkItem {
@@ -400,6 +409,18 @@ export interface SiteGrabResult {
   items: GrabbedLinkItem[];
 }
 
+export interface GdriveAccountSummary {
+  id: string;
+  email: string;
+  displayName: string;
+  clientId: string;
+  storageLimit?: number | null;
+  storageUsage?: number | null;
+  isActive: boolean;
+  expiresAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface GdriveStatus {
   configured: boolean;
   signedIn: boolean;
@@ -408,6 +429,8 @@ export interface GdriveStatus {
   displayName: string | null;
   storageLimit: number | null;
   storageUsage: number | null;
+  activeAccountId?: string | null;
+  accounts?: GdriveAccountSummary[];
 }
 
 export interface GdriveFileItem {
@@ -663,4 +686,82 @@ export interface ParsedCommandRequest {
   userAgent?: string | null;
   filename?: string | null;
   insecureTls: boolean;
+}
+
+export interface CloudExplorerTarget {
+  key: string;
+  targetKind: RemoteTargetKind;
+  profileId: string;
+  label: string;
+  sublabel: string;
+  defaultPath: string;
+  connected: boolean;
+  isActive?: boolean;
+}
+
+export interface CloudTransferEndpoint {
+  kind: 'gdrive' | 'webdav' | 'http' | string;
+  profileId?: string | null;
+  pathOrId: string;
+  filename?: string | null;
+  headers?: Record<string, string>;
+  exportFormat?: string | null;
+}
+
+export interface CloudTransferRequest {
+  source: CloudTransferEndpoint;
+  destination: CloudTransferEndpoint;
+  overwrite?: boolean;
+}
+
+export interface CloudTransferProgress {
+  id: string;
+  filename: string;
+  sourceKind: string;
+  sourceLabel: string;
+  destKind: string;
+  destLabel: string;
+  destPath: string;
+  transferredBytes: number;
+  totalBytes?: number | null;
+  percent: number;
+  speedBps: number;
+  status: 'queued' | 'transferring' | 'completed' | 'failed' | 'cancelled' | string;
+  errorMessage?: string | null;
+  createdAtMs: number;
+  completedAtMs?: number | null;
+}
+
+export type ArchiveSecuritySeverity = 'info' | 'warning' | 'critical';
+
+export interface ArchiveSecurityWarning {
+  code: string;
+  severity: ArchiveSecuritySeverity;
+  entryPath: string;
+  message: string;
+}
+
+export interface ArchiveEntryItem {
+  path: string;
+  name: string;
+  isDir: boolean;
+  uncompressedSize: number;
+  compressedSize: number;
+  crc32?: string | null;
+  modified?: string | null;
+  encrypted: boolean;
+  warnings?: string[];
+}
+
+export interface ArchivePreviewResult {
+  source: string;
+  archiveType: 'zip' | 'tar' | 'tar.gz' | '7z' | string;
+  previewMode: 'remote_range_eocd' | 'local_file' | string;
+  totalArchiveBytes?: number | null;
+  totalEntries: number;
+  totalUncompressedBytes: number;
+  truncated: boolean;
+  entries: ArchiveEntryItem[];
+  warnings: ArchiveSecurityWarning[];
+  riskLevel: 'safe' | 'caution' | 'danger' | string;
 }

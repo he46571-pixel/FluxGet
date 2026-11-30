@@ -6,6 +6,8 @@ import { parseBtUnifiedId } from '../utils/unifiedTasks';
 import type {
   AddTaskRequest,
   Category,
+  CloudTransferProgress,
+  CloudTransferRequest,
   DownloadTask,
   EngineSettings,
   MediaInterceptPayload,
@@ -34,6 +36,20 @@ export interface ContextMenuState {
   y: number;
 }
 
+export type ArchivePreviewTarget =
+  | {
+      mode: 'remote';
+      url: string;
+      headers?: Record<string, string>;
+      filename?: string;
+    }
+  | {
+      mode: 'local';
+      taskId?: string;
+      filePath?: string;
+      filename?: string;
+    };
+
 export interface ToastMessage {
   id: number;
   text: string;
@@ -57,6 +73,8 @@ interface DownloadStoreState {
   uploadProgress: WebDavUploadProgress | null;
   siteProfiles: SiteProfile[];
   updateProgress: UpdateProgressSnapshot | null;
+  cloudTransfers: CloudTransferProgress[];
+  fullscreenQuietActive: boolean;
   activeTaskCount: number;
   activeWorkerCount: number;
   hostPoolActive: Record<string, number>;
@@ -92,6 +110,7 @@ interface DownloadStoreState {
   googleDriveOpen: boolean;
   webdavOpen: boolean;
   webdavPresetProfileId: string;
+  cloudExplorerOpen: boolean;
   cloudSafetyOpen: boolean;
   statsModalOpen: boolean;
   btModalOpen: boolean;
@@ -100,6 +119,7 @@ interface DownloadStoreState {
   toast: ToastMessage | null;
   deleteConfirmTaskIds: string[] | null;
   refreshUrlTaskId: string | null;
+  archivePreviewTarget: ArchivePreviewTarget | null;
 
   // Actions
   initialize: () => () => void;
@@ -134,8 +154,11 @@ interface DownloadStoreState {
   setBundleModalOpen: (open: boolean) => void;
   setGoogleDriveOpen: (open: boolean) => void;
   setWebdavOpen: (open: boolean, presetProfileId?: string) => void;
+  setCloudExplorerOpen: (open: boolean) => void;
   setCloudSafetyOpen: (open: boolean) => void;
   setStatsModalOpen: (open: boolean) => void;
+  openArchivePreview: (target: ArchivePreviewTarget) => void;
+  closeArchivePreview: () => void;
   openBtModal: (
     presetSource?: string,
     presetTorrentFile?: { filename: string; base64: string } | null,
@@ -178,6 +201,11 @@ interface DownloadStoreState {
   saveSiteProfile: (profile: SiteProfile) => Promise<SiteProfile>;
   deleteSiteProfile: (id: string) => Promise<void>;
   setUpdateProgress: (progress: UpdateProgressSnapshot | null) => void;
+  refreshCloudTransfers: () => Promise<void>;
+  startCloudTransfer: (req: CloudTransferRequest) => Promise<CloudTransferProgress>;
+  cancelCloudTransfer: (id: string) => Promise<void>;
+  clearCloudTransfers: () => Promise<void>;
+  scanTaskDefender: (taskId: string) => Promise<DownloadTask>;
 }
 
 export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
@@ -197,6 +225,8 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   uploadProgress: null,
   siteProfiles: [],
   updateProgress: null,
+  cloudTransfers: [],
+  fullscreenQuietActive: false,
   activeTaskCount: 0,
   activeWorkerCount: 0,
   hostPoolActive: {},
@@ -228,6 +258,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   googleDriveOpen: false,
   webdavOpen: false,
   webdavPresetProfileId: '',
+  cloudExplorerOpen: false,
   cloudSafetyOpen: false,
   statsModalOpen: false,
   btModalOpen: false,
@@ -236,6 +267,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   toast: null,
   deleteConfirmTaskIds: null,
   refreshUrlTaskId: null,
+  archivePreviewTarget: null,
 
   initialize: () => {
     const initialStyle: UiStyle =
@@ -300,6 +332,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
         activeTaskCount: snap.activeTaskCount,
         activeWorkerCount: snap.activeWorkerCount,
         hostPoolActive: snap.hostPoolActive,
+        fullscreenQuietActive: Boolean(snap.fullscreenQuietActive),
         inspectedDetail:
           snap.inspectedDetail && snap.inspectedDetail.taskId === state.inspectedTaskId
             ? snap.inspectedDetail
@@ -354,7 +387,9 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
         );
         if (newlyCompleted.length > 0) {
           const curSettings = get().settings;
-          if (!curSettings?.quietMode) {
+          const fullscreenMuted =
+            Boolean(snap.fullscreenQuietActive) && curSettings?.autoFullscreenQuietMode !== false;
+          if (!curSettings?.quietMode && !fullscreenMuted) {
             const label =
               newlyCompleted.length === 1
                 ? `下載完成：${newlyCompleted[0].filename}`
@@ -385,6 +420,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
 
     let unlistenMedia: (() => void) | null = null;
     let unlistenUpdateProgress: (() => void) | null = null;
+    let unlistenCloudTransfer: (() => void) | null = null;
     if (isTauriRuntime()) {
       void listen<MediaInterceptPayload>('fluxget://media-intercept', (event) => {
         const p = event.payload;
@@ -411,6 +447,25 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       }).then((fn) => {
         unlistenUpdateProgress = fn;
       });
+
+      void listen<CloudTransferProgress>('fluxget://cloud-transfer-progress', (event) => {
+        const item = event.payload;
+        if (!item?.id) return;
+        set((state) => {
+          const exists = state.cloudTransfers.some((t) => t.id === item.id);
+          const next = exists
+            ? state.cloudTransfers.map((t) => (t.id === item.id ? item : t))
+            : [item, ...state.cloudTransfers];
+          return { cloudTransfers: next };
+        });
+      }).then((fn) => {
+        unlistenCloudTransfer = fn;
+      });
+
+      void fluxClient
+        .cloudTransferList()
+        .then((list) => set({ cloudTransfers: list }))
+        .catch(() => {});
     }
 
     let btPollTimer: number | null = null;
@@ -484,6 +539,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       unsubscribeTelemetry();
       if (unlistenMedia) unlistenMedia();
       if (unlistenUpdateProgress) unlistenUpdateProgress();
+      if (unlistenCloudTransfer) unlistenCloudTransfer();
     };
   },
 
@@ -605,8 +661,11 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   setGoogleDriveOpen: (googleDriveOpen) => set({ googleDriveOpen }),
   setWebdavOpen: (webdavOpen, presetProfileId = '') =>
     set({ webdavOpen, webdavPresetProfileId: webdavOpen ? presetProfileId : '' }),
+  setCloudExplorerOpen: (cloudExplorerOpen) => set({ cloudExplorerOpen }),
   setCloudSafetyOpen: (cloudSafetyOpen) => set({ cloudSafetyOpen }),
   setStatsModalOpen: (statsModalOpen) => set({ statsModalOpen }),
+  openArchivePreview: (archivePreviewTarget) => set({ archivePreviewTarget }),
+  closeArchivePreview: () => set({ archivePreviewTarget: null }),
   openBtModal: (presetSource = '', presetTorrentFile = null) =>
     set({
       btModalOpen: true,
@@ -854,4 +913,39 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   },
 
   setUpdateProgress: (updateProgress) => set({ updateProgress }),
+
+  refreshCloudTransfers: async () => {
+    const list = await fluxClient.cloudTransferList();
+    set({ cloudTransfers: list });
+  },
+
+  startCloudTransfer: async (req) => {
+    const started = await fluxClient.cloudTransferStart(req);
+    set((s) => ({
+      cloudTransfers: [started, ...s.cloudTransfers.filter((t) => t.id !== started.id)],
+    }));
+    return started;
+  },
+
+  cancelCloudTransfer: async (id) => {
+    await fluxClient.cloudTransferCancel(id);
+    await get().refreshCloudTransfers().catch(() => {});
+  },
+
+  clearCloudTransfers: async () => {
+    await fluxClient.cloudTransferClear();
+    set((s) => ({
+      cloudTransfers: s.cloudTransfers.filter(
+        (t) => t.status === 'queued' || t.status === 'transferring',
+      ),
+    }));
+  },
+
+  scanTaskDefender: async (taskId) => {
+    const updated = await fluxClient.scanTaskDefender(taskId);
+    set((s) => ({
+      tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)),
+    }));
+    return updated;
+  },
 }));

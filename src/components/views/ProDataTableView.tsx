@@ -16,6 +16,7 @@ import {
   Pause,
   Play,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   Video,
   Wrench,
@@ -272,6 +273,43 @@ export const ProDataTableView: React.FC<ProDataTableViewProps> = ({ tasks }) => 
                       : t.autoUploadStatus === 'uploading'
                         ? '上傳中'
                         : '待傳雲端'}
+                </span>
+              )}
+              {st === 'completed' && t.defenderScanStatus && t.defenderScanStatus !== 'skipped' && (
+                <span
+                  className={`badge ${
+                    t.defenderScanStatus === 'clean'
+                      ? 'badge-success'
+                      : t.defenderScanStatus === 'threat'
+                        ? 'badge-danger'
+                        : t.defenderScanStatus === 'scanning'
+                          ? 'badge-accent'
+                          : 'badge-warning'
+                  }`}
+                  style={{ fontSize: '10.5px', padding: '1px 5px' }}
+                  title={t.defenderScanNote ?? 'Windows Defender 安全掃描'}
+                >
+                  {t.defenderScanStatus === 'threat' ? (
+                    <ShieldAlert size={10} />
+                  ) : (
+                    <ShieldCheck size={10} />
+                  )}{' '}
+                  {t.defenderScanStatus === 'clean'
+                    ? '安全'
+                    : t.defenderScanStatus === 'threat'
+                      ? '威脅！'
+                      : t.defenderScanStatus === 'scanning'
+                        ? '掃描中'
+                        : '掃描異常'}
+                </span>
+              )}
+              {st === 'completed' && t.motwApplied && (
+                <span
+                  className="badge"
+                  style={{ fontSize: '10px', padding: '1px 5px' }}
+                  title="已套用 MOTW :Zone.Identifier 標記"
+                >
+                  MOTW
                 </span>
               )}
             </div>
