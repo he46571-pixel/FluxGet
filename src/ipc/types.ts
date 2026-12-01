@@ -911,3 +911,102 @@ export interface ModelHubEnqueueRequest {
   proxyOverride?: string | null;
   startImmediately: boolean;
 }
+
+// v0.8.0: #05 Cloud Watch Folder
+export interface CloudWatchRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  targetKind: 'gdrive' | 'webdav';
+  profileId: string;
+  folderIdOrPath: string;
+  saveDir: string;
+  includeGlobs: string;
+  excludeGlobs: string;
+  pollIntervalSecs: number;
+  maxConnections?: number | null;
+  recursive: boolean;
+  lastSyncMs?: number | null;
+  lastStatus: 'idle' | 'ok' | 'error' | string;
+  lastError?: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CloudWatchSyncReport {
+  ruleId: string;
+  ruleName: string;
+  scannedCount: number;
+  matchedCount: number;
+  enqueuedCount: number;
+  skippedCount: number;
+  errors: string[];
+  syncedAtMs: number;
+}
+
+// v0.8.0: #17 Telegram Bot + LAN Mobile Web Remote
+export interface TelegramBotConfig {
+  enabled: boolean;
+  botToken: string;
+  hasToken: boolean;
+  allowedChatIds: number[];
+  notifyOnComplete: boolean;
+}
+
+export interface TelegramBotStatus {
+  enabled: boolean;
+  running: boolean;
+  botUsername?: string | null;
+  lastPollMs?: number | null;
+  lastError?: string | null;
+  handledCommands: number;
+  rejectedUnauthorized: number;
+}
+
+export interface LanRemoteStatus {
+  enabled: boolean;
+  listenAddr: string;
+  port: number;
+  lanIp: string;
+  remoteUrl: string;
+  pairingToken: string;
+  tokenExpiresAtMs: number;
+  activeSessions: number;
+}
+
+// v0.8.0: #19 Encrypted Cross-Machine Config & Queue Sync
+export interface CloudSyncTargetConfig {
+  enabled: boolean;
+  targetKind: 'gdrive_appdata' | 'webdav' | string;
+  profileId: string;
+  remotePath: string;
+  autoSync: boolean;
+  lastSyncMs?: number | null;
+  lastRevision: number;
+  lastDirection: 'push' | 'pull' | string;
+  lastError?: string | null;
+}
+
+export interface CloudSyncResult {
+  direction: 'push' | 'pull' | string;
+  targetKind: string;
+  revision: number;
+  syncedAtMs: number;
+  importedRouteRules: number;
+  importedProxyRules: number;
+  importedWatchRules: number;
+  importedQueuedTasks: number;
+  message: string;
+}
+
+// v0.8.0: #16 Built-in MCP Server
+export interface McpClientConfigInfo {
+  command: string;
+  args: string[];
+  bridgePort: number;
+  bridgeUrl: string;
+  claudeDesktopJson: string;
+  cursorJson: string;
+  antigravityJson: string;
+  tools: string[];
+}

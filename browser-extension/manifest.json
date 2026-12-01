@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FluxGet 極流下載器 — 類 IDM 影音嗅探與自動接管擴充功能",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "自動攔截 Chrome / Microsoft Edge 大檔案下載、網頁影片懸浮下載鈕與 HLS(.m3u8)/YouTube 等各大影音平台解析，連同 Cookie、Referer 與 User-Agent 移交 FluxGet。",
   "icons": {
     "32": "icons/32x32.png",

@@ -33,8 +33,8 @@ jobs:
       - name: Run Rust Core Engine unit & integration tests
         run: cargo test -p fluxget-core
 
-      - name: Build Native Messaging Host binary
-        run: cargo build --release -p fluxget-daemon --bin fluxget-native-host
+      - name: Build Native Messaging Host & MCP Server binaries
+        run: cargo build --release -p fluxget-daemon --bin fluxget-native-host --bin fluxget-daemon
 
       - name: Build Tauri v2 Windows 10/11 NSIS & MSI Installers
         run: npx tauri build
@@ -47,6 +47,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item "target/release/fluxget-desktop.exe" (Join-Path $portableDir "FluxGet.exe")
           Copy-Item "target/release/fluxget-native-host.exe" (Join-Path $portableDir "fluxget-native-host.exe")
+          if (Test-Path "target/release/fluxget-daemon.exe") {
+            Copy-Item "target/release/fluxget-daemon.exe" (Join-Path $portableDir "fluxget-daemon.exe")
+          }
+          if (Test-Path "target/release/WebView2Loader.dll") {
+            Copy-Item "target/release/WebView2Loader.dll" (Join-Path $portableDir "WebView2Loader.dll")
+          }
           Copy-Item -Recurse "browser-extension" (Join-Path $portableDir "browser-extension")
           New-Item -ItemType File -Force -Path (Join-Path $portableDir ".portable") | Out-Null
           $zipPath = "target/release/FluxGet-Windows-x64-portable.zip"
@@ -73,4 +79,5 @@ jobs:
             target/release/FluxGet-Windows-x64-portable.zip
             target/release/SHA256SUMS.txt
             target/release/fluxget-native-host.exe
+            target/release/fluxget-daemon.exe
             browser-extension/**

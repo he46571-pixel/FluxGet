@@ -11,6 +11,7 @@ import { SiteProfilesSection } from './settings/SiteProfilesSection';
 import { UpdaterSection } from './settings/UpdaterSection';
 
 import { AiSettingsSection } from './settings/AiSettingsSection';
+import { CloudSyncSnapshotSection } from './settings/CloudSyncSnapshotSection';
 
 type SettingsSectionTab =
   | 'all'
@@ -143,7 +144,7 @@ export const SettingsModal: React.FC = () => {
               { id: 'network', label: '連線與排程' },
               { id: 'ai', label: 'AI 助理與金鑰' },
               { id: 'sites', label: '站點認證 (Site Profiles)' },
-              { id: 'cloud', label: '雲端備份與規則' },
+              { id: 'cloud', label: '雲端同步、規則與備份' },
               { id: 'media', label: '影音核心與診斷' },
               { id: 'updater', label: '版本更新' },
             ] as const
@@ -193,13 +194,16 @@ export const SettingsModal: React.FC = () => {
             {show('sites') && <SiteProfilesSection inTauri={inTauri} />}
 
             {show('cloud') && (
-              <CloudAndRulesSection
-                form={form}
-                setForm={setForm}
-                webdavProfiles={webdavProfiles}
-                inTauri={inTauri}
-                onSaveSettingsDirect={saveSettings}
-              />
+              <>
+                <CloudSyncSnapshotSection webdavProfiles={webdavProfiles} inTauri={inTauri} />
+                <CloudAndRulesSection
+                  form={form}
+                  setForm={setForm}
+                  webdavProfiles={webdavProfiles}
+                  inTauri={inTauri}
+                  onSaveSettingsDirect={saveSettings}
+                />
+              </>
             )}
 
             {show('media') && (

@@ -2,6 +2,7 @@ mod cloud_sync;
 mod http_runner;
 mod task_lifecycle;
 mod telemetry;
+mod v08_ops;
 
 pub use task_lifecycle::{
     describe_auto_upload_target, is_hour_in_schedule_window, match_auto_route_rule,
@@ -41,6 +42,7 @@ use crate::remote_browse::{
     RemoteBrowseItem, RemoteBrowseQuery, RemoteBrowseResult, RemoteMatchMode, RemoteSearchScope,
     RemoteTargetKind,
 };
+use crate::remote_control::{LanRemoteRuntime, TelegramBotStatus};
 use crate::storage::Storage;
 use crate::torrent::{BtManager, BtSettings};
 use anyhow::{Context, Result};
@@ -48,7 +50,7 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 use tokio_util::sync::CancellationToken;
@@ -74,6 +76,10 @@ pub struct DownloadEngine {
     pub(super) cloud_transfer_tx: broadcast::Sender<CloudTransferProgress>,
     pub(super) model_hub_handoff_tx: broadcast::Sender<String>,
     pub(super) fullscreen_quiet_active: AtomicBool,
+    pub(super) self_weak: RwLock<Weak<DownloadEngine>>,
+    pub(super) telegram_status: Arc<RwLock<TelegramBotStatus>>,
+    pub(super) lan_remote: Arc<RwLock<LanRemoteRuntime>>,
+    pub(super) cloud_watch_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) inspected_task_id: RwLock<Option<String>>,
     pub(super) bridge_port: u16,
     pub(super) shutdown_notify: Arc<Notify>,
@@ -148,6 +154,10 @@ impl DownloadEngine {
             cloud_transfer_tx,
             model_hub_handoff_tx,
             fullscreen_quiet_active: AtomicBool::new(false),
+            self_weak: RwLock::new(Weak::new()),
+            telegram_status: Arc::new(RwLock::new(TelegramBotStatus::default())),
+            lan_remote: Arc::new(RwLock::new(LanRemoteRuntime::new())),
+            cloud_watch_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             inspected_task_id: RwLock::new(None),
             bridge_port,
             shutdown_notify: Arc::new(Notify::new()),
@@ -155,12 +165,16 @@ impl DownloadEngine {
             telemetry_notify: Arc::new(Notify::new()),
         });
 
+        *engine.self_weak.write() = Arc::downgrade(&engine);
+
         Self::spawn_scheduler_loop(engine.clone());
         Self::spawn_telemetry_loop(engine.clone());
         Self::spawn_bt_monitor_loop(engine.clone());
         Self::spawn_schedule_loop(engine.clone());
         Self::spawn_watch_folder_loop(engine.clone());
         Self::spawn_network_recovery_loop(engine.clone());
+        Self::spawn_cloud_watch_loop(engine.clone());
+        Self::spawn_telegram_loop(engine.clone());
         engine.prune_completed_tasks(initial_retention_days);
 
         Ok(engine)
@@ -1381,6 +1395,9 @@ impl DownloadEngine {
     pub fn shutdown(&self) {
         self.bt.shutdown();
         self.rclone.stop_bridges();
+        if let Some(tok) = self.lan_remote.write().shutdown_token.take() {
+            tok.cancel();
+        }
         let list = self.tasks.read().clone();
         for t in list {
             t.request_stop();

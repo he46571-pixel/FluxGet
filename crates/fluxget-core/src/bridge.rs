@@ -4,6 +4,7 @@ use crate::models::{
     AddTaskRequest, EngineSettings, MediaInterceptPayload, MediaTaskRequest, ProbeRequest,
     TaskTuningUpdate, UpdateTaskUrlRequest,
 };
+use crate::remote_browse::RemoteBrowseQuery;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
@@ -67,6 +68,13 @@ struct ModelHubHandoffBody {
     url: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudWatchSyncBody {
+    #[serde(default)]
+    rule_id: Option<String>,
+}
+
 #[derive(Serialize)]
 struct ErrorReply {
     error: String,
@@ -116,6 +124,10 @@ pub fn build_bridge_router(engine: Arc<DownloadEngine>) -> Router {
         .route("/api/v1/model-hub/inspect", post(handle_model_hub_inspect))
         .route("/api/v1/model-hub/enqueue", post(handle_model_hub_enqueue))
         .route("/api/v1/model-hub/handoff", post(handle_model_hub_handoff))
+        .route("/api/v1/cloud/search", post(handle_remote_browse_search))
+        .route("/api/v1/remote/browse", post(handle_remote_browse_search))
+        .route("/api/v1/cloud-watch", get(handle_cloud_watch_list))
+        .route("/api/v1/cloud-watch/sync", post(handle_cloud_watch_sync))
         .route(
             "/api/v1/settings",
             get(handle_get_settings).put(handle_update_settings),
@@ -389,6 +401,34 @@ async fn handle_model_hub_handoff(
 ) -> impl IntoResponse {
     st.engine.notify_model_hub_handoff(body.url);
     (StatusCode::ACCEPTED, Json(serde_json::json!({ "ok": true })))
+}
+
+async fn handle_remote_browse_search(
+    State(st): State<BridgeState>,
+    Json(query): Json<RemoteBrowseQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorReply>)> {
+    let res = st.engine.remote_browse(query).await.map_err(json_err)?;
+    Ok(Json(res))
+}
+
+async fn handle_cloud_watch_list(
+    State(st): State<BridgeState>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorReply>)> {
+    let rules = st.engine.cloud_watch_list().map_err(json_err)?;
+    Ok(Json(rules))
+}
+
+async fn handle_cloud_watch_sync(
+    State(st): State<BridgeState>,
+    body: Option<Json<CloudWatchSyncBody>>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorReply>)> {
+    let rule_id = body.and_then(|Json(b)| b.rule_id);
+    let reports = st
+        .engine
+        .cloud_watch_sync_now(rule_id.as_deref())
+        .await
+        .map_err(json_err)?;
+    Ok(Json(reports))
 }
 
 async fn handle_ws_upgrade(

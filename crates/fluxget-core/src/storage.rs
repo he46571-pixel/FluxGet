@@ -1,4 +1,6 @@
 use crate::ai_assistant::{AiProviderConfig, AiProviderKind};
+use crate::cloud_sync_snapshot::CloudSyncTargetConfig;
+use crate::cloud_watch::CloudWatchRule;
 use crate::models::{
     AutoUploadTarget, Category, DownloadTask, DuplicateAction, EngineSettings, GdriveAccountRecord,
     MediaTaskOptions, SegmentSnapshot, SegmentState, SiteProfile, TaskStatus, UpdateChannel,
@@ -6,6 +8,8 @@ use crate::models::{
 };
 use crate::network_routing::DohProvider;
 use crate::platform::{default_download_dir, dpapi_protect_string, dpapi_unprotect_string};
+use crate::remote_browse::RemoteTargetKind;
+use crate::remote_control::{mask_bot_token, TelegramBotConfig};
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection};
@@ -163,6 +167,37 @@ impl Storage {
                 is_active INTEGER NOT NULL DEFAULT 0,
                 redact_secrets INTEGER NOT NULL DEFAULT 1,
                 updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS cloud_watch_rules (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                target_kind TEXT NOT NULL,
+                profile_id TEXT NOT NULL DEFAULT '',
+                folder_id_or_path TEXT NOT NULL,
+                save_dir TEXT NOT NULL DEFAULT '',
+                include_globs TEXT NOT NULL DEFAULT '',
+                exclude_globs TEXT NOT NULL DEFAULT '',
+                poll_interval_secs INTEGER NOT NULL DEFAULT 120,
+                max_connections INTEGER,
+                recursive INTEGER NOT NULL DEFAULT 0,
+                last_sync_ms INTEGER,
+                last_status TEXT NOT NULL DEFAULT 'idle',
+                last_error TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS cloud_watch_seen (
+                rule_id TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                version_sig TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                enqueued_task_id TEXT,
+                first_seen_ms INTEGER NOT NULL,
+                PRIMARY KEY (rule_id, item_key),
+                FOREIGN KEY (rule_id) REFERENCES cloud_watch_rules(id) ON DELETE CASCADE
             );
             ",
         )?;
@@ -1185,6 +1220,278 @@ impl Storage {
         tx.commit()?;
         Ok(())
     }
+
+    // ========================================================================
+    // #05 Cloud Watch Folder CRUD & Seen Cache
+    // ========================================================================
+
+    pub fn list_cloud_watch_rules(&self) -> Result<Vec<CloudWatchRule>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, enabled, target_kind, profile_id, folder_id_or_path, save_dir,
+                    include_globs, exclude_globs, poll_interval_secs, max_connections, recursive,
+                    last_sync_ms, last_status, last_error, created_at_ms, updated_at_ms
+             FROM cloud_watch_rules
+             ORDER BY created_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let tk_str: String = row.get(3)?;
+            let target_kind = match tk_str.to_ascii_lowercase().as_str() {
+                "gdrive" => RemoteTargetKind::Gdrive,
+                "webdav" => RemoteTargetKind::Webdav,
+                "local" => RemoteTargetKind::Local,
+                "smb" => RemoteTargetKind::Smb,
+                _ => RemoteTargetKind::Webdav,
+            };
+            let mc: Option<i64> = row.get(10)?;
+            Ok(CloudWatchRule {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                enabled: row.get::<_, i32>(2)? != 0,
+                target_kind,
+                profile_id: row.get(4)?,
+                folder_id_or_path: row.get(5)?,
+                save_dir: row.get(6)?,
+                include_globs: row.get(7)?,
+                exclude_globs: row.get(8)?,
+                poll_interval_secs: row.get::<_, i64>(9)?.max(30) as u64,
+                max_connections: mc.map(|v| v.clamp(1, 64) as u8),
+                recursive: row.get::<_, i32>(11)? != 0,
+                last_sync_ms: row.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u64),
+                last_status: row.get(13)?,
+                last_error: row.get(14)?,
+                created_at_ms: row.get::<_, i64>(15)?.max(0) as u64,
+                updated_at_ms: row.get::<_, i64>(16)?.max(0) as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_cloud_watch_rule(&self, mut rule: CloudWatchRule) -> Result<CloudWatchRule> {
+        let now = crate::coordinator::now_ms();
+        if rule.id.trim().is_empty() {
+            rule.id = uuid::Uuid::new_v4().to_string();
+        } else {
+            rule.id = rule.id.trim().to_string();
+        }
+        if rule.created_at_ms == 0 {
+            rule.created_at_ms = now;
+        }
+        rule.updated_at_ms = now;
+        rule.poll_interval_secs = rule.poll_interval_secs.max(30);
+        if rule.last_status.trim().is_empty() {
+            rule.last_status = "idle".to_string();
+        }
+
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO cloud_watch_rules (
+                id, name, enabled, target_kind, profile_id, folder_id_or_path, save_dir,
+                include_globs, exclude_globs, poll_interval_secs, max_connections, recursive,
+                last_sync_ms, last_status, last_error, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                enabled = excluded.enabled,
+                target_kind = excluded.target_kind,
+                profile_id = excluded.profile_id,
+                folder_id_or_path = excluded.folder_id_or_path,
+                save_dir = excluded.save_dir,
+                include_globs = excluded.include_globs,
+                exclude_globs = excluded.exclude_globs,
+                poll_interval_secs = excluded.poll_interval_secs,
+                max_connections = excluded.max_connections,
+                recursive = excluded.recursive,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                rule.id,
+                rule.name,
+                rule.enabled as i32,
+                rule.target_kind.as_str(),
+                rule.profile_id,
+                rule.folder_id_or_path,
+                rule.save_dir,
+                rule.include_globs,
+                rule.exclude_globs,
+                rule.poll_interval_secs as i64,
+                rule.max_connections.map(|v| v as i64),
+                rule.recursive as i32,
+                rule.last_sync_ms.map(|v| v as i64),
+                rule.last_status,
+                rule.last_error,
+                rule.created_at_ms as i64,
+                rule.updated_at_ms as i64,
+            ],
+        )?;
+        Ok(rule)
+    }
+
+    pub fn update_cloud_watch_sync_state(
+        &self,
+        rule_id: &str,
+        synced_at_ms: u64,
+        status: &str,
+        error: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE cloud_watch_rules
+             SET last_sync_ms = ?2, last_status = ?3, last_error = ?4, updated_at_ms = ?2
+             WHERE id = ?1",
+            params![rule_id, synced_at_ms as i64, status, error],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_cloud_watch_rule(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM cloud_watch_rules WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn list_cloud_watch_seen(&self, rule_id: &str) -> Result<HashMap<String, String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT item_key, version_sig FROM cloud_watch_seen WHERE rule_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![rule_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for item in rows {
+            let (k, v) = item?;
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+
+    pub fn mark_cloud_watch_seen(
+        &self,
+        rule_id: &str,
+        item_key: &str,
+        version_sig: &str,
+        filename: &str,
+        enqueued_task_id: Option<&str>,
+        seen_ms: u64,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO cloud_watch_seen (rule_id, item_key, version_sig, filename, enqueued_task_id, first_seen_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(rule_id, item_key) DO UPDATE SET
+                version_sig = excluded.version_sig,
+                filename = excluded.filename,
+                enqueued_task_id = excluded.enqueued_task_id,
+                first_seen_ms = excluded.first_seen_ms",
+            params![
+                rule_id,
+                item_key,
+                version_sig,
+                filename,
+                enqueued_task_id,
+                seen_ms as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    // ========================================================================
+    // #17 Telegram Bot DPAPI Config & #19 Cloud Sync Config
+    // ========================================================================
+
+    pub fn load_telegram_bot_config_raw(&self) -> Result<TelegramBotConfig> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT value_json FROM settings WHERE key = 'telegram_bot'")?;
+        let mut rows = stmt.query([])?;
+        if let Some(row) = rows.next()? {
+            let raw_json: String = row.get(0)?;
+            if let Ok(mut cfg) = serde_json::from_str::<TelegramBotConfig>(&raw_json) {
+                if !cfg.bot_token.trim().is_empty() {
+                    cfg.bot_token = dpapi_unprotect_string(&cfg.bot_token);
+                }
+                cfg.has_token = !cfg.bot_token.trim().is_empty();
+                return Ok(cfg);
+            }
+        }
+        Ok(TelegramBotConfig {
+            enabled: false,
+            bot_token: String::new(),
+            has_token: false,
+            allowed_chat_ids: Vec::new(),
+            notify_on_complete: true,
+        })
+    }
+
+    pub fn load_telegram_bot_config_masked(&self) -> Result<TelegramBotConfig> {
+        let mut cfg = self.load_telegram_bot_config_raw()?;
+        cfg.has_token = !cfg.bot_token.trim().is_empty();
+        cfg.bot_token = mask_bot_token(&cfg.bot_token);
+        Ok(cfg)
+    }
+
+    pub fn save_telegram_bot_config(&self, mut cfg: TelegramBotConfig) -> Result<TelegramBotConfig> {
+        let prev = self.load_telegram_bot_config_raw()?;
+        let trimmed = cfg.bot_token.trim().to_string();
+        let raw_token = if trimmed.is_empty() || trimmed.contains("****") {
+            prev.bot_token
+        } else {
+            trimmed
+        };
+
+        let mut stored = cfg.clone();
+        stored.has_token = !raw_token.is_empty();
+        stored.bot_token = if raw_token.is_empty() {
+            String::new()
+        } else {
+            dpapi_protect_string(&raw_token)
+        };
+
+        let serialized = serde_json::to_string(&stored)?;
+        {
+            let conn = self.conn.lock();
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('telegram_bot', ?1)",
+                params![serialized],
+            )?;
+        }
+
+        cfg.has_token = !raw_token.is_empty();
+        cfg.bot_token = mask_bot_token(&raw_token);
+        Ok(cfg)
+    }
+
+    pub fn load_cloud_sync_config(&self) -> Result<CloudSyncTargetConfig> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT value_json FROM settings WHERE key = 'cloud_sync'")?;
+        let mut rows = stmt.query([])?;
+        if let Some(row) = rows.next()? {
+            let raw_json: String = row.get(0)?;
+            if let Ok(cfg) = serde_json::from_str::<CloudSyncTargetConfig>(&raw_json) {
+                return Ok(cfg);
+            }
+        }
+        Ok(CloudSyncTargetConfig::default())
+    }
+
+    pub fn save_cloud_sync_config(&self, mut cfg: CloudSyncTargetConfig) -> Result<CloudSyncTargetConfig> {
+        if cfg.target_kind.trim().is_empty() {
+            cfg.target_kind = "gdrive_appdata".to_string();
+        }
+        if cfg.remote_path.trim().is_empty() {
+            cfg.remote_path = crate::cloud_sync_snapshot::DEFAULT_WEBDAV_SYNC_PATH.to_string();
+        }
+        let serialized = serde_json::to_string(&cfg)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('cloud_sync', ?1)",
+            params![serialized],
+        )?;
+        Ok(cfg)
+    }
 }
 
 #[cfg(test)]
@@ -1354,6 +1661,56 @@ mod tests {
 
         st.delete_ai_provider("ollama-local")?;
         assert_eq!(st.get_active_ai_provider()?.unwrap().id, "openai-main");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn test_cloud_watch_and_telegram_storage() -> Result<()> {
+        let tmp = std::env::temp_dir().join(format!("fluxget_cw_{}", uuid::Uuid::new_v4()));
+        let db = tmp.join("fluxget.sqlite3");
+        let st = Storage::open(&db)?;
+
+        let rule = st.upsert_cloud_watch_rule(CloudWatchRule {
+            id: String::new(),
+            name: "GDrive Watch".to_string(),
+            enabled: true,
+            target_kind: RemoteTargetKind::Gdrive,
+            profile_id: "acc1".to_string(),
+            folder_id_or_path: "folder_xyz".to_string(),
+            save_dir: String::new(),
+            include_globs: "*.gguf".to_string(),
+            exclude_globs: "*.tmp".to_string(),
+            poll_interval_secs: 15, // clamped to 30
+            max_connections: Some(8),
+            recursive: false,
+            last_sync_ms: None,
+            last_status: "idle".to_string(),
+            last_error: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        })?;
+        assert_eq!(rule.poll_interval_secs, 30);
+
+        st.mark_cloud_watch_seen(&rule.id, "item1", "1024|2026-12-01", "a.gguf", Some("t1"), 1234)?;
+        let seen = st.list_cloud_watch_seen(&rule.id)?;
+        assert_eq!(seen.get("item1").map(String::as_str), Some("1024|2026-12-01"));
+
+        st.delete_cloud_watch_rule(&rule.id)?;
+        assert!(st.list_cloud_watch_rules()?.is_empty());
+
+        let saved_tg = st.save_telegram_bot_config(TelegramBotConfig {
+            enabled: true,
+            bot_token: "123456:ABCDEF_SECRET_TOKEN".to_string(),
+            has_token: false,
+            allowed_chat_ids: vec![987654321],
+            notify_on_complete: true,
+        })?;
+        assert!(saved_tg.has_token);
+        assert!(saved_tg.bot_token.contains("****"));
+        let raw_tg = st.load_telegram_bot_config_raw()?;
+        assert_eq!(raw_tg.bot_token, "123456:ABCDEF_SECRET_TOKEN");
 
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(())

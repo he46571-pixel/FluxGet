@@ -71,6 +71,16 @@ const CommandPaletteModal = lazy(() =>
     default: m.CommandPaletteModal,
   })),
 );
+const CloudWatchModal = lazy(() =>
+  import('./components/modals/CloudWatchModal').then((m) => ({
+    default: m.CloudWatchModal,
+  })),
+);
+const RemoteControlModal = lazy(() =>
+  import('./components/modals/RemoteControlModal').then((m) => ({
+    default: m.RemoteControlModal,
+  })),
+);
 
 function isDownloadableClipboardText(text: string): boolean {
   const trimmed = text.trim();
@@ -546,6 +556,8 @@ export function App() {
         <ModelHubModal />
         <AiDoctorModal />
         <CommandPaletteModal />
+        <CloudWatchModal />
+        <RemoteControlModal />
         {cloudSafetyOpen && (
           <CloudSafetyModal open={cloudSafetyOpen} onClose={() => setCloudSafetyOpen(false)} />
         )}

@@ -1,5 +1,25 @@
 # FluxGet 極流下載器 — 開發變更紀錄 (CHANGELOG)
 
+## [v0.8.0] - 2026-12-01（雲端自動監看 ＋ Telegram / 區網 QR 手機遙控 ＋ 內建 MCP Server ＋ 跨機端對端加密同步）
+
+### 核心引擎：雲端追更、遠端遙控與端對端加密同步 (`crates/fluxget-core/`)
+- **#05 雲端自動監看資料夾 (`cloud_watch.rs`, `storage.rs`)**：新增 `cloud_watch_rules` 與 `cloud_watch_seen` SQLite 資料表，支援依設定間隔定期掃描 Google Drive（含多帳號 `profileId`）或 WebDAV 目錄，比對 `modifiedTime`/`ETag` 並套用 `includeGlobs` / `excludeGlobs` 過濾後自動加入不重複之下載任務，亦支援手動觸發同步報告。
+- **#17 Telegram Bot 與區網手機 Web 遙控 (`remote_control.rs`, `bridge.rs`)**：
+  - **Telegram Bot 長輪詢**：Bot Token 以 DPAPI 加密保護，強制驗證非空白 `allowed_chat_ids` 白名單並記錄未授權攔截次數，支援 `/list`、`/add <url>`、`/pause`、`/resume`、`/status` 及完成推播通知。
+  - **隔離式區網行動端遙控**：本機擴充橋接維持僅監聽 `127.0.0.1`；區網遙控採用獨立可選 `0.0.0.0` TCP 監聽與 `ring::rand::SystemRandom` 配對金鑰（24 小時效期與 `constant_time::verify_slices_are_equal` 常數時間校驗），提供手機瀏覽器操作介面。
+- **#19 跨機加密設定與佇列同步 (`cloud_sync_snapshot.rs`)**：使用 `ring` (`PBKDF2-HMAC-SHA256` 100,000 次迭代 + `AES-256-GCM` 隨機 12B Nonce) 加密可攜式設定與佇列快照至 Google Drive `appDataFolder` 或 WebDAV；密碼僅存於記憶體不落地，並自動剝離本機絕對路徑與明文憑證。
+- **#16 本地橋接路由擴充 (`bridge.rs`)**：擴充 `POST /api/v1/remote/browse`（含 `/api/v1/cloud/search` 別名）、`GET /api/v1/cloud-watch` 與 `POST /api/v1/cloud-watch/sync` 供 MCP Server 呼叫。
+
+### Tauri IPC、內建 MCP Server 與可攜版封裝修正 (`src-tauri/`, `crates/fluxget-daemon/`, `scripts/`, `.github/`)
+- **#16 內建 MCP Server (`crates/fluxget-daemon/`)**：新增 `--mcp` stdio JSON-RPC 2.0 MCP Server 模式，暴露 `fluxget_list_tasks`、`fluxget_add_download`、`fluxget_pause_task`、`fluxget_resume_task`、`fluxget_cloud_search`、`fluxget_model_hub_inspect` 與 `fluxget_cloud_watch_sync` 工具，並新增 `mcp_get_client_config_cmd` 提供 Antigravity / Claude Desktop / Cursor 一鍵設定 JSON。
+- **IPC 與封裝腳本升級**：於 `src-tauri/src/{commands,lib}.rs` 註冊全部 16 項 v0.8.0 指令；修正 `scripts/build-windows-installer.bat` 與 `.github/workflows/release-windows.yml` 於 Portable 封裝階段複製 `WebView2Loader.dll`（若存在）；將 `src-tauri`、`fluxget-daemon` 與 `browser-extension` 版號升至 `0.8.0`。
+
+### 前端介面：雲端監看、QR 掃碼遙控、MCP 設定與跨機加密同步 (`src/`)
+- **#05 雲端監看視窗 (`CloudWatchModal.tsx`)**：提供 Google Drive / WebDAV 監看規則 CRUD、Glob 過濾、輪詢間隔與遞迴設定、啟用開關及「立即同步」掃描報告顯示。
+- **#17/#16 遠端遙控與 MCP 中心 (`RemoteControlModal.tsx`, `src/utils/qrCode.ts`)**：整合零外部相依之純 TypeScript ISO/IEC 18004 QR Code SVG 產生器（含配對 Token 輪替與網址複製）、Telegram Bot Token/白名單設定與連線測試，以及 MCP Client JSON 一鍵複製面板。
+- **#19 跨機加密同步 (`CloudSyncSnapshotSection.tsx`, `SettingsModal.tsx`)**：於設定「雲端同步、規則與備份」分頁新增加密快照目標設定（`gdrive_appdata` / `webdav`）、不落地密碼輸入及 Push/Pull 還原統計顯示。
+- **入口與版號更新 (`TopHeader.tsx`, `App.tsx`, `CommandPaletteModal.tsx`, `ExtensionGuideModal.tsx`, `UpdaterSection.tsx`, `package.json`)**：新增頂部工具列與 `Ctrl+K` 指令盤捷徑並將版號升至 `0.8.0`（完整保留 Apple macOS 與 Windows 11 Fluent 雙風格）。
+
 ## [v0.7.0] - 2026-12-01（分流代理與 DoH ＋ 多鏡像協同加速 ＋ BYOK AI 網路醫生與 Ctrl+K 指令列 ＋ Model Hub 通道）
 
 ### 核心引擎：分流代理與 DoH、多鏡像協同加速、BYOK AI 助理與 Model Hub (`crates/fluxget-core/`)

@@ -399,6 +399,9 @@ impl DownloadEngine {
                                     }
                                 }
                                 engine_for_post.run_auto_upload_backup(&task, &full_path).await;
+                                engine_for_post
+                                    .notify_telegram_completion(&filename, total_bytes)
+                                    .await;
                             }
                         }
                     });

@@ -2,15 +2,17 @@ use fluxget_core::{
     AddTaskRequest, AddTorrentRequest, AiCommandAction, AiConnectionTestResult, AiDiagnosisResult,
     AiProviderConfig, AiSuggestedFix, AppUpdateInfo, ArchivePreviewResult, BackupImportSummary,
     BatchUploadResult, BtSettings, CleanedFilenameResult, CloudExplorerTarget,
-    CloudTransferProgress, CloudTransferRequest, DiskSpaceInfo, DohProvider, DownloadEngine,
+    CloudSyncResult, CloudSyncTargetConfig, CloudTransferProgress, CloudTransferRequest,
+    CloudWatchRule, CloudWatchSyncReport, DiskSpaceInfo, DohProvider, DownloadEngine,
     DownloadTask, EngineSettings, FileHashesResult, GdriveAccountSummary, GdriveFileItem,
-    GdriveFolderExpandResult, GdriveStatus, MediaInstallProgress, MediaInterceptPayload,
-    MediaProbeResult, MediaTaskRequest, MediaToolsStatus, MirrorProbeResult,
-    ModelHubEnqueueRequest, ModelHubInspectResult, ParsedCommandRequest, PlatformInfo,
-    ProbeRequest, ProbeResult, RcloneDriveStatus, RemoteBrowseQuery, RemoteBrowseResult,
-    SiteGrabResult, SiteProfile, TaskDetailSnapshot, TaskTuningUpdate, TelemetrySnapshot,
-    TorrentProbeResult, TorrentTaskSnapshot, UpdateApplyResult, UpdateProgressSnapshot,
-    WebDavEntry, WebDavProfile, WebDavUploadProgress,
+    GdriveFolderExpandResult, GdriveStatus, LanRemoteStatus, MediaInstallProgress,
+    MediaInterceptPayload, MediaProbeResult, MediaTaskRequest, MediaToolsStatus,
+    MirrorProbeResult, ModelHubEnqueueRequest, ModelHubInspectResult, ParsedCommandRequest,
+    PlatformInfo, ProbeRequest, ProbeResult, RcloneDriveStatus, RemoteBrowseQuery,
+    RemoteBrowseResult, SiteGrabResult, SiteProfile, TaskDetailSnapshot, TaskTuningUpdate,
+    TelegramBotConfig, TelegramBotStatus, TelemetrySnapshot, TorrentProbeResult,
+    TorrentTaskSnapshot, UpdateApplyResult, UpdateProgressSnapshot, WebDavEntry, WebDavProfile,
+    WebDavUploadProgress,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1223,4 +1225,192 @@ pub async fn model_hub_enqueue_cmd(
     req: ModelHubEnqueueRequest,
 ) -> Result<Vec<DownloadTask>, String> {
     state.engine.model_hub_enqueue(req).await.map_err(err_str)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpClientConfigInfo {
+    pub command: String,
+    pub args: Vec<String>,
+    pub bridge_port: u16,
+    pub bridge_url: String,
+    pub claude_desktop_json: String,
+    pub cursor_json: String,
+    pub antigravity_json: String,
+    pub tools: Vec<String>,
+}
+
+#[tauri::command]
+pub fn cloud_watch_list_cmd(state: State<'_, AppState>) -> Result<Vec<CloudWatchRule>, String> {
+    state.engine.cloud_watch_list().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn cloud_watch_save_cmd(
+    state: State<'_, AppState>,
+    rule: CloudWatchRule,
+) -> Result<CloudWatchRule, String> {
+    state.engine.cloud_watch_save(rule).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn cloud_watch_delete_cmd(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.engine.cloud_watch_delete(&id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn cloud_watch_sync_now_cmd(
+    state: State<'_, AppState>,
+    id: Option<String>,
+) -> Result<Vec<CloudWatchSyncReport>, String> {
+    state
+        .engine
+        .cloud_watch_sync_now(id.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn telegram_get_config_cmd(state: State<'_, AppState>) -> Result<TelegramBotConfig, String> {
+    state.engine.telegram_get_config().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn telegram_save_config_cmd(
+    state: State<'_, AppState>,
+    cfg: TelegramBotConfig,
+) -> Result<TelegramBotConfig, String> {
+    state.engine.telegram_save_config(cfg).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn telegram_status_cmd(state: State<'_, AppState>) -> TelegramBotStatus {
+    state.engine.telegram_status()
+}
+
+#[tauri::command]
+pub async fn telegram_test_bot_cmd(
+    state: State<'_, AppState>,
+    bot_token: Option<String>,
+    chat_id: Option<i64>,
+) -> Result<TelegramBotStatus, String> {
+    state
+        .engine
+        .telegram_test_bot(bot_token, chat_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn lan_remote_status_cmd(state: State<'_, AppState>) -> LanRemoteStatus {
+    state.engine.lan_remote_status()
+}
+
+#[tauri::command]
+pub async fn lan_remote_set_enabled_cmd(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<LanRemoteStatus, String> {
+    state
+        .engine
+        .lan_remote_set_enabled(enabled)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn lan_remote_rotate_token_cmd(state: State<'_, AppState>) -> Result<LanRemoteStatus, String> {
+    state.engine.lan_remote_rotate_token().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn cloud_sync_get_config_cmd(
+    state: State<'_, AppState>,
+) -> Result<CloudSyncTargetConfig, String> {
+    state.engine.cloud_sync_get_config().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn cloud_sync_save_config_cmd(
+    state: State<'_, AppState>,
+    cfg: CloudSyncTargetConfig,
+) -> Result<CloudSyncTargetConfig, String> {
+    state.engine.cloud_sync_save_config(cfg).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn cloud_sync_push_cmd(
+    state: State<'_, AppState>,
+    passphrase: String,
+    config: Option<CloudSyncTargetConfig>,
+) -> Result<CloudSyncResult, String> {
+    state
+        .engine
+        .cloud_sync_push(&passphrase, config)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn cloud_sync_pull_cmd(
+    state: State<'_, AppState>,
+    passphrase: String,
+    config: Option<CloudSyncTargetConfig>,
+) -> Result<CloudSyncResult, String> {
+    state
+        .engine
+        .cloud_sync_pull(&passphrase, config)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn mcp_get_client_config_cmd(state: State<'_, AppState>) -> McpClientConfigInfo {
+    let bridge_port = state.engine.platform_info().bridge_port;
+    let bridge_url = format!("http://127.0.0.1:{bridge_port}");
+    let bin_name = if cfg!(target_os = "windows") {
+        "fluxget-daemon.exe"
+    } else {
+        "fluxget-daemon"
+    };
+
+    let command = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join(bin_name)))
+        .filter(|p| p.exists())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| bin_name.to_string());
+
+    let args = vec!["--mcp".to_string()];
+    let snippet_obj = serde_json::json!({
+        "mcpServers": {
+            "fluxget": {
+                "command": &command,
+                "args": &args,
+                "env": {
+                    "FLUXGET_PORT": bridge_port.to_string()
+                }
+            }
+        }
+    });
+    let pretty_json = serde_json::to_string_pretty(&snippet_obj).unwrap_or_default();
+
+    McpClientConfigInfo {
+        command,
+        args,
+        bridge_port,
+        bridge_url,
+        claude_desktop_json: pretty_json.clone(),
+        cursor_json: pretty_json.clone(),
+        antigravity_json: pretty_json,
+        tools: vec![
+            "fluxget_list_tasks".to_string(),
+            "fluxget_add_download".to_string(),
+            "fluxget_pause_task".to_string(),
+            "fluxget_resume_task".to_string(),
+            "fluxget_cloud_search".to_string(),
+            "fluxget_model_hub_inspect".to_string(),
+            "fluxget_cloud_watch_sync".to_string(),
+        ],
+    }
 }

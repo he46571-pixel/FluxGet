@@ -444,7 +444,7 @@ async fn start_oauth_pkce_login_inner(
         .append_pair("response_type", "code")
         .append_pair(
             "scope",
-            "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile",
+            "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile",
         )
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent")

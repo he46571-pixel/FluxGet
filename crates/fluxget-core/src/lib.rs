@@ -2,7 +2,9 @@ pub mod ai_assistant;
 pub mod archive_preview;
 pub mod automation;
 pub mod bridge;
+pub mod cloud_sync_snapshot;
 pub mod cloud_transfer;
+pub mod cloud_watch;
 pub mod coordinator;
 pub mod curl_parser;
 pub mod disk;
@@ -18,6 +20,7 @@ pub mod platform;
 pub mod probe;
 pub mod rclone;
 pub mod remote_browse;
+pub mod remote_control;
 pub mod storage;
 pub mod torrent;
 pub mod webdav;
@@ -32,9 +35,11 @@ pub use archive_preview::{
 };
 pub use automation::FileHashesResult;
 pub use bridge::{build_bridge_router, start_bridge_server};
+pub use cloud_sync_snapshot::{CloudSyncResult, CloudSyncTargetConfig};
 pub use cloud_transfer::{
     CloudTransferContext, CloudTransferEndpoint, CloudTransferProgress, CloudTransferRequest,
 };
+pub use cloud_watch::{CloudWatchRule, CloudWatchSyncReport};
 pub use curl_parser::{parse_curl_or_iwr, ParsedCommandRequest};
 pub use disk::{compute_file_md5, compute_file_sha256, parse_expected_hash};
 pub use engine::{DownloadEngine, APP_VERSION};
@@ -50,6 +55,7 @@ pub use remote_browse::{
     GoogleDocExportOption, RemoteBrowseItem, RemoteBrowseQuery, RemoteBrowseResult,
     RemoteMatchMode, RemoteSearchScope, RemoteSortDir, RemoteSortField, RemoteTargetKind,
 };
+pub use remote_control::{LanRemoteStatus, TelegramBotConfig, TelegramBotStatus};
 pub use torrent::{
     AddTorrentRequest, BtManager, BtSettings, TorrentFileItem, TorrentProbeResult,
     TorrentTaskSnapshot,

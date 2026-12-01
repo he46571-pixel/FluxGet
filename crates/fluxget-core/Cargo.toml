@@ -1,6 +1,6 @@
 [package]
 name = "fluxget-core"
-version = "0.7.0"
+version = "0.8.0"
 edition.workspace = true
 license.workspace = true
 
@@ -34,6 +34,7 @@ librqbit.workspace = true
 open = "5"
 regex = "1"
 flate2 = "1"
+ring = "0.17"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [

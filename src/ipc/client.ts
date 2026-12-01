@@ -15,8 +15,12 @@ import type {
   BtSettings,
   CleanedFilenameResult,
   CloudExplorerTarget,
+  CloudSyncResult,
+  CloudSyncTargetConfig,
   CloudTransferProgress,
   CloudTransferRequest,
+  CloudWatchRule,
+  CloudWatchSyncReport,
   DiskSpaceInfo,
   DohProvider,
   DownloadTask,
@@ -26,6 +30,8 @@ import type {
   GdriveFileItem,
   GdriveFolderExpandResult,
   GdriveStatus,
+  LanRemoteStatus,
+  McpClientConfigInfo,
   MediaInstallProgress,
   MediaInterceptPayload,
   MediaProbeResult,
@@ -45,6 +51,8 @@ import type {
   SiteProfile,
   TaskDetailSnapshot,
   TaskTuningUpdate,
+  TelegramBotConfig,
+  TelegramBotStatus,
   TelemetrySnapshot,
   TorrentProbeResult,
   TorrentTaskSnapshot,
@@ -825,8 +833,8 @@ export const fluxClient = {
       });
     }
     return {
-      currentVersion: '0.7.0',
-      latestVersion: '0.7.0',
+      currentVersion: '0.8.0',
+      latestVersion: '0.8.0',
       hasUpdate: false,
       releaseUrl: '',
       notes: '',
@@ -1099,6 +1107,198 @@ export const fluxClient = {
       return invoke<DownloadTask[]>('model_hub_enqueue_cmd', { req });
     }
     throw new Error('Model Hub 批次加入佇列僅支援於 FluxGet 桌面版執行');
+  },
+
+  // v0.8.0: #05 Cloud Watch Folder
+  async cloudWatchList(): Promise<CloudWatchRule[]> {
+    if (isTauriRuntime()) {
+      return invoke<CloudWatchRule[]>('cloud_watch_list_cmd');
+    }
+    return [];
+  },
+
+  async cloudWatchSave(rule: CloudWatchRule): Promise<CloudWatchRule> {
+    if (isTauriRuntime()) {
+      return invoke<CloudWatchRule>('cloud_watch_save_cmd', { rule });
+    }
+    throw new Error('雲端監看資料夾儲存僅支援於 FluxGet 桌面版執行');
+  },
+
+  async cloudWatchDelete(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('cloud_watch_delete_cmd', { id });
+    }
+  },
+
+  async cloudWatchSyncNow(id?: string): Promise<CloudWatchSyncReport[]> {
+    if (isTauriRuntime()) {
+      return invoke<CloudWatchSyncReport[]>('cloud_watch_sync_now_cmd', { id: id || null });
+    }
+    throw new Error('雲端監看立即同步僅支援於 FluxGet 桌面版執行');
+  },
+
+  // v0.8.0: #17 Telegram Bot + LAN Mobile Web Remote
+  async telegramGetConfig(): Promise<TelegramBotConfig> {
+    if (isTauriRuntime()) {
+      return invoke<TelegramBotConfig>('telegram_get_config_cmd');
+    }
+    return {
+      enabled: false,
+      botToken: '',
+      hasToken: false,
+      allowedChatIds: [],
+      notifyOnComplete: true,
+    };
+  },
+
+  async telegramSaveConfig(cfg: TelegramBotConfig): Promise<TelegramBotConfig> {
+    if (isTauriRuntime()) {
+      return invoke<TelegramBotConfig>('telegram_save_config_cmd', { cfg });
+    }
+    throw new Error('Telegram Bot 設定僅支援於 FluxGet 桌面版執行');
+  },
+
+  async telegramStatus(): Promise<TelegramBotStatus> {
+    if (isTauriRuntime()) {
+      return invoke<TelegramBotStatus>('telegram_status_cmd');
+    }
+    return {
+      enabled: false,
+      running: false,
+      botUsername: null,
+      lastPollMs: null,
+      lastError: null,
+      handledCommands: 0,
+      rejectedUnauthorized: 0,
+    };
+  },
+
+  async telegramTestBot(botToken?: string, chatId?: number): Promise<TelegramBotStatus> {
+    if (isTauriRuntime()) {
+      return invoke<TelegramBotStatus>('telegram_test_bot_cmd', {
+        botToken: botToken?.trim() || null,
+        chatId: chatId ?? null,
+      });
+    }
+    throw new Error('Telegram Bot 測試僅支援於 FluxGet 桌面版執行');
+  },
+
+  async lanRemoteStatus(): Promise<LanRemoteStatus> {
+    if (isTauriRuntime()) {
+      return invoke<LanRemoteStatus>('lan_remote_status_cmd');
+    }
+    return {
+      enabled: false,
+      listenAddr: '0.0.0.0:0',
+      port: 0,
+      lanIp: '127.0.0.1',
+      remoteUrl: '',
+      pairingToken: '',
+      tokenExpiresAtMs: 0,
+      activeSessions: 0,
+    };
+  },
+
+  async lanRemoteSetEnabled(enabled: boolean): Promise<LanRemoteStatus> {
+    if (isTauriRuntime()) {
+      return invoke<LanRemoteStatus>('lan_remote_set_enabled_cmd', { enabled });
+    }
+    throw new Error('區網行動遙控僅支援於 FluxGet 桌面版執行');
+  },
+
+  async lanRemoteRotateToken(): Promise<LanRemoteStatus> {
+    if (isTauriRuntime()) {
+      return invoke<LanRemoteStatus>('lan_remote_rotate_token_cmd');
+    }
+    throw new Error('區網配對金鑰輪替僅支援於 FluxGet 桌面版執行');
+  },
+
+  // v0.8.0: #19 Encrypted Cross-Machine Config & Queue Sync
+  async cloudSyncGetConfig(): Promise<CloudSyncTargetConfig> {
+    if (isTauriRuntime()) {
+      return invoke<CloudSyncTargetConfig>('cloud_sync_get_config_cmd');
+    }
+    return {
+      enabled: false,
+      targetKind: 'gdrive_appdata',
+      profileId: '',
+      remotePath: '/.fluxget-sync/fluxget-sync-v1.enc.json',
+      autoSync: false,
+      lastSyncMs: null,
+      lastRevision: 0,
+      lastDirection: '',
+      lastError: null,
+    };
+  },
+
+  async cloudSyncSaveConfig(cfg: CloudSyncTargetConfig): Promise<CloudSyncTargetConfig> {
+    if (isTauriRuntime()) {
+      return invoke<CloudSyncTargetConfig>('cloud_sync_save_config_cmd', { cfg });
+    }
+    throw new Error('跨機加密同步設定僅支援於 FluxGet 桌面版執行');
+  },
+
+  async cloudSyncPush(
+    passphrase: string,
+    config?: CloudSyncTargetConfig,
+  ): Promise<CloudSyncResult> {
+    if (isTauriRuntime()) {
+      return invoke<CloudSyncResult>('cloud_sync_push_cmd', {
+        passphrase,
+        config: config ?? null,
+      });
+    }
+    throw new Error('跨機加密同步推送僅支援於 FluxGet 桌面版執行');
+  },
+
+  async cloudSyncPull(
+    passphrase: string,
+    config?: CloudSyncTargetConfig,
+  ): Promise<CloudSyncResult> {
+    if (isTauriRuntime()) {
+      return invoke<CloudSyncResult>('cloud_sync_pull_cmd', {
+        passphrase,
+        config: config ?? null,
+      });
+    }
+    throw new Error('跨機加密同步還原僅支援於 FluxGet 桌面版執行');
+  },
+
+  // v0.8.0: #16 MCP Client Config Helper
+  async mcpGetClientConfig(): Promise<McpClientConfigInfo> {
+    if (isTauriRuntime()) {
+      return invoke<McpClientConfigInfo>('mcp_get_client_config_cmd');
+    }
+    const sample = JSON.stringify(
+      {
+        mcpServers: {
+          fluxget: {
+            command: 'fluxget-daemon.exe',
+            args: ['--mcp'],
+          },
+        },
+      },
+      null,
+      2,
+    );
+    return {
+      command: 'fluxget-daemon.exe',
+      args: ['--mcp'],
+      bridgePort: 17890,
+      bridgeUrl: 'http://127.0.0.1:17890',
+      claudeDesktopJson: sample,
+      cursorJson: sample,
+      antigravityJson: sample,
+      tools: [
+        'fluxget_list_tasks',
+        'fluxget_add_download',
+        'fluxget_pause_task',
+        'fluxget_resume_task',
+        'fluxget_cloud_search',
+        'fluxget_model_hub_inspect',
+        'fluxget_cloud_watch_sync',
+      ],
+    };
   },
 
   async rcloneStatus(): Promise<RcloneDriveStatus> {

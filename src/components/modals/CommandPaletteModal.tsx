@@ -5,6 +5,7 @@ import {
   Boxes,
   Cloud,
   Command,
+  Eye,
   FolderSync,
   HardDrive,
   Loader2,
@@ -14,6 +15,7 @@ import {
   Plus,
   Search,
   Settings,
+  Smartphone,
   Sparkles,
   Stethoscope,
   X,
@@ -52,6 +54,8 @@ export const CommandPaletteModal: React.FC = () => {
   const openAiDoctor = useDownloadStore((s) => s.openAiDoctor);
   const setSettingsModalOpen = useDownloadStore((s) => s.setSettingsModalOpen);
   const setCloudExplorerOpen = useDownloadStore((s) => s.setCloudExplorerOpen);
+  const setCloudWatchModalOpen = useDownloadStore((s) => s.setCloudWatchModalOpen);
+  const setRemoteControlModalOpen = useDownloadStore((s) => s.setRemoteControlModalOpen);
   const setGoogleDriveOpen = useDownloadStore((s) => s.setGoogleDriveOpen);
   const setWebdavOpen = useDownloadStore((s) => s.setWebdavOpen);
   const setStatsModalOpen = useDownloadStore((s) => s.setStatsModalOpen);
@@ -115,6 +119,28 @@ export const CommandPaletteModal: React.FC = () => {
         run: () => {
           setOpen(false);
           setSettingsModalOpen(true);
+        },
+      },
+      {
+        id: 'cloud-watch',
+        title: '雲端自動監看資料夾 (Cloud Watch Folder)',
+        subtitle: '定期掃描 Google Drive / WebDAV 並自動下載新檔',
+        keywords: 'cloud watch folder gdrive webdav sync 監看 自動同步',
+        icon: <Eye size={15} />,
+        run: () => {
+          setOpen(false);
+          setCloudWatchModalOpen(true);
+        },
+      },
+      {
+        id: 'remote-mcp',
+        title: '遠端遙控中心 & 內建 MCP Server (QR / Telegram / MCP)',
+        subtitle: '區網手機掃碼遙控、Telegram Bot 白名單與 MCP JSON 設定',
+        keywords: 'remote qr telegram bot mcp server 遠端 手機 遙控',
+        icon: <Smartphone size={15} />,
+        run: () => {
+          setOpen(false);
+          setRemoteControlModalOpen(true);
         },
       },
       {
@@ -204,8 +230,10 @@ export const CommandPaletteModal: React.FC = () => {
       pauseAll,
       resumeAll,
       setCloudExplorerOpen,
+      setCloudWatchModalOpen,
       setGoogleDriveOpen,
       setOpen,
+      setRemoteControlModalOpen,
       setSettingsModalOpen,
       setStatsModalOpen,
       setWebdavOpen,

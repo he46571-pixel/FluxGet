@@ -5,6 +5,7 @@ import {
   Cloud,
   Command,
   Download,
+  Eye,
   FolderSync,
   Gauge,
   Globe,
@@ -19,6 +20,7 @@ import {
   Plus,
   Settings,
   ShieldCheck,
+  Smartphone,
   Sun,
   Table2,
   Video,
@@ -67,6 +69,8 @@ export const TopHeader: React.FC = () => {
   const openBtModal = useDownloadStore((s) => s.openBtModal);
   const openModelHub = useDownloadStore((s) => s.openModelHub);
   const setCommandPaletteOpen = useDownloadStore((s) => s.setCommandPaletteOpen);
+  const setCloudWatchModalOpen = useDownloadStore((s) => s.setCloudWatchModalOpen);
+  const setRemoteControlModalOpen = useDownloadStore((s) => s.setRemoteControlModalOpen);
 
   return (
     <header className="top-header" data-tauri-drag-region>
@@ -77,7 +81,7 @@ export const TopHeader: React.FC = () => {
         <div>
           <h1 className="brand-title">
             FluxGet
-            <span className="mac-version-pill">{uiStyle === 'apple' ? 'macOS Style' : 'v0.7.0'}</span>
+            <span className="mac-version-pill">{uiStyle === 'apple' ? 'macOS Style' : 'v0.8.0'}</span>
           </h1>
           <div className="brand-sub">
             <span className={`status-dot ${connected ? '' : 'offline'}`} />
@@ -264,6 +268,28 @@ export const TopHeader: React.FC = () => {
           title="全域指令盤與自然語言助理 (Ctrl+K / Cmd+K)"
         >
           <Command size={13} /> Ctrl+K
+        </button>
+
+        <button
+          id="open-cloud-watch-btn"
+          type="button"
+          className="btn"
+          style={{ height: '30px', padding: '0 9px', fontSize: '12px' }}
+          onClick={() => setCloudWatchModalOpen(true)}
+          title="雲端自動監看資料夾 (定期掃描 Google Drive / WebDAV 並自動下載新檔案)"
+        >
+          <Eye size={14} style={{ color: 'var(--accent-primary)' }} /> 雲端監看
+        </button>
+
+        <button
+          id="open-remote-control-btn"
+          type="button"
+          className="btn"
+          style={{ height: '30px', padding: '0 9px', fontSize: '12px' }}
+          onClick={() => setRemoteControlModalOpen(true)}
+          title="遠端遙控與 AI MCP 生態 (區網 QR 手機遙控 / Telegram Bot / 內建 MCP Server)"
+        >
+          <Smartphone size={14} style={{ color: 'var(--accent-primary)' }} /> 遠端 / MCP
         </button>
 
         <button

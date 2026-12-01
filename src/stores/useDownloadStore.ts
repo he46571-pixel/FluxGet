@@ -10,6 +10,7 @@ import type {
   Category,
   CloudTransferProgress,
   CloudTransferRequest,
+  CloudWatchRule,
   DownloadTask,
   EngineSettings,
   MediaInterceptPayload,
@@ -127,6 +128,9 @@ interface DownloadStoreState {
   modelHubOpen: boolean;
   modelHubPresetUrl: string;
   aiDoctorTaskId: string | null;
+  cloudWatchModalOpen: boolean;
+  remoteControlModalOpen: boolean;
+  cloudWatchRules: CloudWatchRule[];
 
   // Actions
   initialize: () => () => void;
@@ -222,6 +226,12 @@ interface DownloadStoreState {
   saveAiProvider: (config: AiProviderConfig) => Promise<AiProviderConfig>;
   deleteAiProvider: (id: string) => Promise<void>;
   applyAiFix: (taskId: string, fix: AiSuggestedFix) => Promise<DownloadTask>;
+  setCloudWatchModalOpen: (open: boolean) => void;
+  setRemoteControlModalOpen: (open: boolean) => void;
+  refreshCloudWatchRules: () => Promise<void>;
+  saveCloudWatchRule: (rule: CloudWatchRule) => Promise<CloudWatchRule>;
+  deleteCloudWatchRule: (id: string) => Promise<void>;
+  reloadAfterSync: () => Promise<void>;
 }
 
 export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
@@ -289,6 +299,9 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   modelHubOpen: false,
   modelHubPresetUrl: '',
   aiDoctorTaskId: null,
+  cloudWatchModalOpen: false,
+  remoteControlModalOpen: false,
+  cloudWatchRules: [],
 
   initialize: () => {
     const initialStyle: UiStyle =
@@ -1009,5 +1022,39 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)),
     }));
     return updated;
+  },
+
+  setCloudWatchModalOpen: (cloudWatchModalOpen) => set({ cloudWatchModalOpen }),
+  setRemoteControlModalOpen: (remoteControlModalOpen) => set({ remoteControlModalOpen }),
+
+  refreshCloudWatchRules: async () => {
+    const list = await fluxClient.cloudWatchList();
+    set({ cloudWatchRules: list });
+  },
+
+  saveCloudWatchRule: async (rule) => {
+    const saved = await fluxClient.cloudWatchSave(rule);
+    const list = await fluxClient.cloudWatchList();
+    set({ cloudWatchRules: list });
+    return saved;
+  },
+
+  deleteCloudWatchRule: async (id) => {
+    await fluxClient.cloudWatchDelete(id);
+    set((s) => ({ cloudWatchRules: s.cloudWatchRules.filter((r) => r.id !== id) }));
+  },
+
+  reloadAfterSync: async () => {
+    const [settings, tasks, cloudWatchRules] = await Promise.all([
+      fluxClient.getSettings().catch(() => null),
+      fluxClient.listTasks().catch(() => null),
+      fluxClient.cloudWatchList().catch(() => null),
+    ]);
+    set((s) => ({
+      settings: settings ?? s.settings,
+      tasks: tasks ?? s.tasks,
+      cloudWatchRules: cloudWatchRules ?? s.cloudWatchRules,
+      globalSpeedLimitBps: settings ? settings.globalSpeedLimitBps : s.globalSpeedLimitBps,
+    }));
   },
 }));
