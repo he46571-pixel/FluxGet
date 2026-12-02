@@ -33,15 +33,15 @@ import {
   formatBytes,
   formatEta,
   formatPercent,
-  formatSpeed,
   formatTimestamp,
   statusLabel,
 } from '../../utils/format';
-import { SegmentMapCanvas } from '../inspector/SegmentMapCanvas';
+import { KineticProgressBar } from '../kinetic/KineticProgressBar';
+import { RollingSpeedValue } from '../kinetic/RollingSpeedValue';
 import { BasicCardListView, renderCategoryIcon } from './BasicCardListView';
 
-interface ProDataTableViewProps {
-  tasks: DownloadTask[];
+export interface ProDataTableViewProps {
+  readonly tasks: DownloadTask[];
 }
 
 export const ProDataTableView: React.FC<ProDataTableViewProps> = ({ tasks }) => {
@@ -165,42 +165,35 @@ export const ProDataTableView: React.FC<ProDataTableViewProps> = ({ tasks }) => 
       },
       {
         id: 'segmentBar',
-        header: '即時分段進度條',
+        header: '動態進度條',
         size: 160,
         minSize: 110,
         enableSorting: false,
         cell: ({ row }) => {
           const t = row.original;
-          return (
-            <SegmentMapCanvas
-              totalBytes={t.totalBytes}
-              downloadedBytes={t.downloadedBytes}
-              status={t.status}
-              segments={t.segments}
-              variant="mini"
-              height={9}
-            />
-          );
+          const pct =
+            t.status === 'completed'
+              ? 100
+              : t.totalBytes > 0
+                ? (t.downloadedBytes / t.totalBytes) * 100
+                : 0;
+          return <KineticProgressBar compact percent={pct} status={t.status} />;
         },
       },
       {
         id: 'speedBps',
         accessorKey: 'speedBps',
-        header: '即時速度',
+        header: '穩態速度',
         size: 102,
         minSize: 82,
         cell: ({ row }) => {
           const bps = row.original.speedBps;
           return (
-            <span
-              className="num-tabular"
-              style={{
-                color: bps > 0 ? 'var(--accent-text)' : 'var(--text-muted)',
-                fontWeight: bps > 0 ? 600 : 400,
-              }}
-            >
-              {bps > 0 ? formatSpeed(bps) : '—'}
-            </span>
+            <RollingSpeedValue
+              speedBps={bps}
+              zeroLabel="—"
+              className={bps > 0 ? 'table-speed-active' : 'table-speed-idle'}
+            />
           );
         },
       },

@@ -129,24 +129,23 @@ export const RemoteSortSearchBar: React.FC<RemoteSortSearchBarProps> = ({
 
   return (
     <div style={{ display: 'grid', gap: compact ? '6px' : '8px' }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '6px',
-          flexWrap: 'wrap',
-        }}
-      >
-        {/* Search & Match Mode */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1, minWidth: compact ? '160px' : '220px' }}>
+      {compact ? (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '6px',
+            flexWrap: 'wrap',
+          }}
+        >
           <div
             className="search-box"
             style={{
-              flex: 1,
-              minWidth: compact ? '120px' : '170px',
+              flex: '1 1 140px',
+              minWidth: '120px',
               width: 'auto',
-              height: compact ? '27px' : '30px',
+              height: '27px',
             }}
           >
             <Search size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
@@ -159,14 +158,12 @@ export const RemoteSortSearchBar: React.FC<RemoteSortSearchBarProps> = ({
                     ? '萬用字元 (*.iso, part_??.*)'
                     : query.matchMode === 'exact'
                       ? '精確比對完整檔名...'
-                      : compact
-                        ? '搜尋資料夾...'
-                        : '精準搜尋檔名 / 路徑...'
+                      : '搜尋資料夾...'
               }
               value={searchDraft}
               onChange={(e) => {
                 setSearchDraft(e.target.value);
-                if (compact && e.target.value === '') {
+                if (e.target.value === '') {
                   onChange({ searchQuery: '' }, true);
                 }
               }}
@@ -193,23 +190,123 @@ export const RemoteSortSearchBar: React.FC<RemoteSortSearchBarProps> = ({
             )}
           </div>
 
-          {!compact && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', flexShrink: 0 }}>
+            <select
+              aria-label="排序欄位"
+              className="select-control"
+              style={{
+                width: 'auto',
+                minHeight: '27px',
+                height: '27px',
+                padding: '0 8px',
+                fontSize: '11.5px',
+                flexShrink: 0,
+              }}
+              value={query.sortBy}
+              onChange={(e) => onChange({ sortBy: e.target.value as RemoteSortField }, true)}
+              title="排序依據"
+            >
+              <option value="name">名稱</option>
+              <option value="modifiedTime">修改時間</option>
+              {!query.onlyFolders && <option value="size">檔案大小</option>}
+              {!query.onlyFolders && <option value="ext">類型 / 副檔名</option>}
+            </select>
+
+            <button
+              type="button"
+              className="btn btn-icon"
+              style={{ height: '27px', width: '27px', flexShrink: 0 }}
+              onClick={() =>
+                onChange({ sortDir: query.sortDir === 'asc' ? 'desc' : 'asc' }, true)
+              }
+              title={query.sortDir === 'asc' ? '目前升冪 (點此切換降冪)' : '目前降冪 (點此切換升冪)'}
+            >
+              <SortDirIcon size={13} />
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-icon"
+              style={{ height: '27px', width: '27px', flexShrink: 0 }}
+              disabled={loading}
+              onClick={onRefresh}
+              title="強制重新整理並清除快取"
+            >
+              <RefreshCw size={13} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Row 1: Search Box, Match Mode & Search Scope (Never overlaps Sort controls) */}
+          <div className="remote-search-row">
+            <div
+              className="search-box"
+              style={{
+                flex: '1 1 200px',
+                minWidth: '180px',
+                width: 'auto',
+                height: '30px',
+              }}
+            >
+              <Search size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+              <input
+                type="text"
+                placeholder={
+                  query.matchMode === 'regex'
+                    ? 'Regex 搜尋 (如 ^report_\\d+\\.pdf$)'
+                    : query.matchMode === 'wildcard'
+                      ? '萬用字元 (*.iso, part_??.*)'
+                      : query.matchMode === 'exact'
+                        ? '精確比對完整檔名...'
+                        : '精準搜尋檔名 / 路徑...'
+                }
+                value={searchDraft}
+                onChange={(e) => setSearchDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitSearch();
+                  }
+                }}
+              />
+              {searchDraft && (
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost"
+                  style={{ width: '20px', height: '20px' }}
+                  onClick={() => {
+                    setSearchDraft('');
+                    commitSearch('');
+                  }}
+                  title="清除搜尋字詞"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
               className="btn btn-primary"
-              style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+              style={{ height: '30px', padding: '0 10px', fontSize: '12px', flexShrink: 0 }}
               onClick={() => commitSearch()}
               disabled={loading}
             >
               搜尋
             </button>
-          )}
 
-          {!compact && (
             <select
               aria-label="比對模式"
               className="select-control"
-              style={{ width: 'auto', minHeight: '30px', height: '30px', padding: '0 8px', fontSize: '12px' }}
+              style={{
+                width: 'auto',
+                minHeight: '30px',
+                height: '30px',
+                padding: '0 8px',
+                fontSize: '12px',
+                flexShrink: 0,
+              }}
               value={query.matchMode}
               onChange={(e) => onChange({ matchMode: e.target.value as RemoteMatchMode }, true)}
               title="搜尋比對模式"
@@ -219,154 +316,153 @@ export const RemoteSortSearchBar: React.FC<RemoteSortSearchBarProps> = ({
               <option value="wildcard">萬用字元 (* / ?)</option>
               <option value="regex">正規表達式 (Regex)</option>
             </select>
-          )}
 
-          {allowScopes && !compact && (
-            <select
-              aria-label="搜尋範圍"
-              className="select-control"
-              style={{ width: 'auto', minHeight: '30px', height: '30px', padding: '0 8px', fontSize: '12px' }}
-              value={query.searchScope}
-              onChange={(e) => onChange({ searchScope: e.target.value as RemoteSearchScope }, true)}
-              title="搜尋範圍"
-            >
-              <option value="currentDir">僅目前目錄</option>
-              <option value="recursive">含子資料夾 (遞迴)</option>
-              <option value="global">全空間搜尋</option>
-            </select>
-          )}
-        </div>
-
-        {/* Sort & Action Controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-          <select
-            aria-label="排序欄位"
-            className="select-control"
-            style={{
-              width: 'auto',
-              minHeight: compact ? '27px' : '30px',
-              height: compact ? '27px' : '30px',
-              padding: '0 8px',
-              fontSize: compact ? '11.5px' : '12px',
-            }}
-            value={query.sortBy}
-            onChange={(e) => onChange({ sortBy: e.target.value as RemoteSortField }, true)}
-            title="排序依據"
-          >
-            <option value="name">名稱</option>
-            <option value="modifiedTime">修改時間</option>
-            {!query.onlyFolders && <option value="size">檔案大小</option>}
-            {!query.onlyFolders && <option value="ext">類型 / 副檔名</option>}
-          </select>
-
-          <button
-            type="button"
-            className="btn btn-icon"
-            style={{
-              height: compact ? '27px' : '30px',
-              width: compact ? '27px' : '30px',
-            }}
-            onClick={() =>
-              onChange({ sortDir: query.sortDir === 'asc' ? 'desc' : 'asc' }, true)
-            }
-            title={query.sortDir === 'asc' ? '目前升冪 (點此切換降冪)' : '目前降冪 (點此切換升冪)'}
-          >
-            <SortDirIcon size={13} />
-          </button>
-
-          {!compact && !query.onlyFolders && (
-            <button
-              type="button"
-              className={`btn ${query.foldersFirst ? 'btn-primary' : ''}`}
-              style={{ height: '30px', padding: '0 8px', fontSize: '11.5px' }}
-              onClick={() => onChange({ foldersFirst: !query.foldersFirst }, true)}
-              title="資料夾優先置頂"
-            >
-              <Folder size={12} /> 資料夾置頂
-            </button>
-          )}
-
-          {showSizeDateFilters && !compact && (
-            <button
-              type="button"
-              className={`btn ${filtersOpen || activeFilterCount > 0 ? 'btn-primary' : ''}`}
-              style={{ height: '30px', padding: '0 9px', fontSize: '11.5px' }}
-              onClick={() => setFiltersOpen((v) => !v)}
-              title="展開精準篩選（副檔名、大小區間、修改日期）"
-            >
-              <Filter size={12} /> 進階篩選
-              {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="btn btn-icon"
-            style={{
-              height: compact ? '27px' : '30px',
-              width: compact ? '27px' : '30px',
-            }}
-            disabled={loading}
-            onClick={onRefresh}
-            title="強制重新整理並清除快取"
-          >
-            <RefreshCw size={13} />
-          </button>
-        </div>
-      </div>
-
-      {/* Status & Cache Indicator Row */}
-      {!compact && (fromCache || truncated || typeof totalMatched === 'number') && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '8px',
-            flexWrap: 'wrap',
-            fontSize: '11.5px',
-            color: 'var(--text-muted)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {typeof itemCount === 'number' && typeof totalMatched === 'number' && (
-              <span className="num-tabular">
-                顯示 {itemCount} / 符合 {totalMatched} 筆
-              </span>
-            )}
-            {fromCache && (
-              <span
-                className="badge badge-accent"
-                title={
-                  cachedAtMs
-                    ? `來自本地 SQLite 索引快取 (${new Date(cachedAtMs).toLocaleTimeString()})`
-                    : '來自本地 SQLite 索引快取'
-                }
+            {allowScopes && (
+              <select
+                aria-label="搜尋範圍"
+                className="select-control"
+                style={{
+                  width: 'auto',
+                  minHeight: '30px',
+                  height: '30px',
+                  padding: '0 8px',
+                  fontSize: '12px',
+                  flexShrink: 0,
+                }}
+                value={query.searchScope}
+                onChange={(e) => onChange({ searchScope: e.target.value as RemoteSearchScope }, true)}
+                title="搜尋範圍"
               >
-                <Database size={10} /> 本地快取
-              </span>
-            )}
-            {truncated && (
-              <span className="badge badge-warning">
-                結果已達上限截斷，建議縮小範圍或使用關鍵字篩選
-              </span>
+                <option value="currentDir">僅目前目錄</option>
+                <option value="recursive">含子資料夾 (遞迴)</option>
+                <option value="global">全空間搜尋</option>
+              </select>
             )}
           </div>
 
-          {activeFilterCount > 0 && onReset && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              style={{ height: '22px', padding: '0 7px', fontSize: '11px' }}
-              onClick={() => {
-                setSearchDraft('');
-                onReset();
-              }}
-            >
-              <RotateCcw size={11} /> 重設篩選條件
-            </button>
-          )}
-        </div>
+          {/* Row 2: Sort Field, Direction, Folders-First, Precision Filters & Refresh */}
+          <div className="remote-sort-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+              <select
+                aria-label="排序欄位"
+                className="select-control"
+                style={{
+                  width: 'auto',
+                  minHeight: '30px',
+                  height: '30px',
+                  padding: '0 8px',
+                  fontSize: '12px',
+                  flexShrink: 0,
+                }}
+                value={query.sortBy}
+                onChange={(e) => onChange({ sortBy: e.target.value as RemoteSortField }, true)}
+                title="排序依據"
+              >
+                <option value="name">名稱</option>
+                <option value="modifiedTime">修改時間</option>
+                {!query.onlyFolders && <option value="size">檔案大小</option>}
+                {!query.onlyFolders && <option value="ext">類型 / 副檔名</option>}
+              </select>
+
+              <button
+                type="button"
+                className="btn btn-icon"
+                style={{ height: '30px', width: '30px', flexShrink: 0 }}
+                onClick={() =>
+                  onChange({ sortDir: query.sortDir === 'asc' ? 'desc' : 'asc' }, true)
+                }
+                title={query.sortDir === 'asc' ? '目前升冪 (點此切換降冪)' : '目前降冪 (點此切換升冪)'}
+              >
+                <SortDirIcon size={13} />
+              </button>
+
+              {!query.onlyFolders && (
+                <button
+                  type="button"
+                  className={`btn ${query.foldersFirst ? 'btn-primary' : ''}`}
+                  style={{ height: '30px', padding: '0 9px', fontSize: '11.5px', flexShrink: 0 }}
+                  onClick={() => onChange({ foldersFirst: !query.foldersFirst }, true)}
+                  title="資料夾優先置頂"
+                >
+                  <Folder size={12} /> 資料夾置頂
+                </button>
+              )}
+
+              {showSizeDateFilters && (
+                <button
+                  type="button"
+                  className={`btn ${filtersOpen || activeFilterCount > 0 ? 'btn-primary' : ''}`}
+                  style={{ height: '30px', padding: '0 9px', fontSize: '11.5px', flexShrink: 0 }}
+                  onClick={() => setFiltersOpen((v) => !v)}
+                  title="展開精準篩選（副檔名、大小區間、修改日期）"
+                >
+                  <Filter size={12} /> 進階篩選
+                  {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-icon"
+                style={{ height: '30px', width: '30px', flexShrink: 0 }}
+                disabled={loading}
+                onClick={onRefresh}
+                title="強制重新整理並清除快取"
+              >
+                <RefreshCw size={13} />
+              </button>
+            </div>
+
+            {(fromCache || truncated || typeof totalMatched === 'number') && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  flexWrap: 'wrap',
+                  fontSize: '11.5px',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                {typeof itemCount === 'number' && typeof totalMatched === 'number' && (
+                  <span className="num-tabular">
+                    顯示 {itemCount} / 符合 {totalMatched} 筆
+                  </span>
+                )}
+                {fromCache && (
+                  <span
+                    className="badge badge-accent"
+                    title={
+                      cachedAtMs
+                        ? `來自本地 SQLite 索引快取 (${new Date(cachedAtMs).toLocaleTimeString()})`
+                        : '來自本地 SQLite 索引快取'
+                    }
+                  >
+                    <Database size={10} /> 本地快取
+                  </span>
+                )}
+                {truncated && (
+                  <span className="badge badge-warning">
+                    結果已達上限截斷，建議縮小範圍或使用關鍵字篩選
+                  </span>
+                )}
+                {activeFilterCount > 0 && onReset && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ height: '24px', padding: '0 7px', fontSize: '11px' }}
+                    onClick={() => {
+                      setSearchDraft('');
+                      onReset();
+                    }}
+                  >
+                    <RotateCcw size={11} /> 重設篩選
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </>
       )}
 
       {/* Collapsible Precision Filters Panel */}

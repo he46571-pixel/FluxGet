@@ -1,5 +1,35 @@
 # FluxGet 極流下載器 — 開發變更紀錄 (CHANGELOG)
 
+## [v1.0.0] - 2026-12-02（雙層下載穩速引擎 ＋ Sequoia Kinetic Glass 動感介面 ＋ 四款配色佈景切換）
+
+### 核心引擎：雙層下載速率穩定與平滑 Telemetry (`crates/fluxget-core/`)
+- **非同步雙緩衝磁碟寫入 (`disk.rs`)**：`BufferedSegmentWriter` 改用雙緩衝（`pending_flush`）非同步寫碟架構，寫入磁碟與網路串流並行推進，徹底消除每寫滿 1 MB 產生的串流停頓鋸齒。
+- **微步節流配速 (`limiter.rs`)**：收斂 `TokenBucketLimiter` 突發配額（`0.12s`）與單次最大睡眠粒度（`2ms–50ms`），限速模式下吞吐更為綿密平順。
+- **滑動時間窗＋毛刺抑噪＋穩定 ETA (`coordinator.rs`, `models.rs`, `engine/telemetry.rs`)**：
+  - 捨棄過度靈敏的單步短期指數權重，升級為可設定時間窗（**靈敏 1.5s / 平衡 3.0s 預設 / 超穩 5.0s**）＋ 突波異常值鉗位（Outlier Clamping）＋ 時間常數歸一化雙階 EWMA 與微抖動死區過濾。
+  - ETA 計算改採獨立 5 秒長窗穩態速率，顯著減少剩餘時間秒數跳動。
+  - Telemetry 快照同步輸出 `global_speed_history`（60 秒全域吞吐軌跡）與 `active_segment_speeds`（支援 16 條執行緒活力條）。
+
+### 前端介面：Sequoia Kinetic Glass 動感體驗與 4 款佈景切換 (`src/`, `.stitch/`)
+- **四款色系即時切換 (`ThemePickerPopover.tsx`, `GeneralSettingsSection.tsx`, `src/index.css`)**：整合 **太空灰深色**、**冰川銀淺色**，以及 Stitch **01 海鹽焦糖拿鐵**（`latte`）與 **03 深焙黑糖焙茶**（`mocha`）四種完整配色，可自頂部工具列調色盤選單或設定面板一鍵切換並同步持久化。
+- **可收合動感速率橫幅 (`TelemetryRibbon.tsx`, `ThreadActivityBars.tsx`, `waveformCanvas.ts`)**：任務清單頂部新增可收合三區遙測橫幅，包含滾動平滑總速讀數（`RollingSpeedValue`）、平滑貝茲極光波形與發光脈衝端點，以及 16 條即時活躍執行緒活力光柱。
+- **波浪流光進度條與檢視器強化 (`KineticProgressBar.tsx`, `SpeedChartCanvas.tsx`, `SegmentMapCanvas.tsx`)**：卡片與 Pro 表格皆採用與奶茶設計稿一致的雙層波浪動畫漸層進度條，並支援設定「速率平滑度」與「動態特效強度（完整／柔和／精簡省電）」。
+- **全專案版本升版 (`1.0.0`)**：同步更新 `package.json`、`src-tauri`、`crates/fluxget-core`、`crates/fluxget-daemon`、`browser-extension/manifest.json`、設定更新檢查與介面版號。
+
+## [v0.9.0] - 2026-12-01（Stitch Sequoia Glass 磨砂玻璃介面重設計 ＋ 統一雲端總管大整併與獨立視窗）
+
+### 設計系統與 UI 重構 (`src/`, `.stitch/`)
+- **Stitch `FluxGet Sequoia Glass` 設計系統匯入與升級 (`.stitch/DESIGN.md`, `src/index.css`)**：整合蘋果 macOS Sequoia 磨砂玻璃材質（`backdrop-filter` 毛玻璃層次、高光髮絲邊線、太空灰深色與冰川銀淺色雙主題 Token 校準），保留完整桌面工作站排版與膠囊式互動回饋。
+- **浮動內嵌側邊欄與工具整合 (`src/components/layout/Sidebar.tsx`)**：將品牌標頭（`v0.9.0` 與 Rust 核心即時狀態燈）與防封鎖引擎併發使用率指標整合至獨立浮動側邊欄；新增可摺疊「自動分類資料夾」與「整合工具與雲端」分組，收斂原頂部 `BT 磁力引擎`、`雲端總管`（整合原 Google Drive / WebDAV NAS）、`雲端監看`、`Model Hub`、`遠端 / MCP` 與 `頻寬統計` 入口並保留即時徽章提示。
+- **單列 Spotlight 頂部工具列 (`src/components/layout/TopHeader.tsx`, `src/App.tsx`)**：精簡頂部操作區為單一水平工具列，中央內嵌支援快捷搜尋與 `⌘K` 全域指令盤晶片的 Spotlight 搜尋膠囊，右側維持全域速錶／限速選單、「卡片 / 表格」分段切換及精簡系統按鈕；次工具列保留全選、重試失敗、動態浮動批次操作膠囊、批次匯入與完成後動作。
+- **任務卡片、檢視器與玻璃工作表強化 (`BasicCardListView.tsx`, `TaskInspectorPanel.tsx`, `AddTaskModal.tsx`)**：依任務狀態與 BT 類型呈現語意化圖示色調、蘋果電光藍膠囊分頁檢視器，並升級「新增下載任務」為 macOS 磨砂玻璃工作表與四分頁分段切換。
+- **統一雲端總管大整併與排版修復 (`CloudExplorerModal.tsx`, `CloudUploadTab.tsx`, `CloudAccountsTab.tsx`, `RemoteSortSearchBar.tsx`, `src-tauri/`)**：
+  - 將原本重複的 `WebDavModal`、`GoogleDriveModal` 整併進單一 4 分頁「統一雲端總管」（`檔案瀏覽`｜`上傳至此目錄`｜`雲端對雲端串流`｜`空間與帳號管理`），並精簡側邊欄只保留單一「雲端總管」入口。
+  - 新增視窗全螢幕最大化切換、左側「所有已掛載空間」拖拉調寬（記憶寬度）、一鍵收合與雙行文字換行，徹底解決長空間名稱吃字問題。
+  - 新增 Tauri 獨立桌面視窗命令 `open_cloud_explorer_window`，支援一鍵彈出成可自由拖曳／縮放的獨立視窗（與主視窗平行操作）。
+  - 重構 `RemoteSortSearchBar` 為雙列防重疊排版，徹底修正「僅目前目錄」與「名稱」排序下拉選單重疊的歷史問題。
+- **全專案版本升版 (`0.9.0`)**：同步更新 `package.json`、`src-tauri`、`crates/fluxget-core`、`crates/fluxget-daemon`、`browser-extension/manifest.json` 與介面版本顯示。
+
 ## [v0.8.0] - 2026-12-01（雲端自動監看 ＋ Telegram / 區網 QR 手機遙控 ＋ 內建 MCP Server ＋ 跨機端對端加密同步）
 
 ### 核心引擎：雲端追更、遠端遙控與端對端加密同步 (`crates/fluxget-core/`)

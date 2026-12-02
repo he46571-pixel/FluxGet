@@ -1,0 +1,142 @@
+{
+  "project": {
+    "id": "5759362935928807831",
+    "remixProjectId": "985979555903951279",
+    "title": "FluxGet v1.0.0",
+    "designSystem": "FluxGet Sequoia Kinetic Glass (4-Theme)",
+    "extractedFrom": [
+      ".stitch/designs/v10-main-dark.html",
+      ".stitch/designs/v10-table-light.html",
+      ".stitch/designs/v10-latte-light.html",
+      ".stitch/designs/v10-mocha-dark.html"
+    ],
+    "syncedAt": "2026-12-02T12:59:00+08:00"
+  },
+  "theme": {
+    "colors": {
+      "primary": {
+        "dark": "#0A84FF",
+        "darkHover": "#0077ed",
+        "light": "#0071e3",
+        "lightHover": "#0077ed",
+        "latte": "#9A5B25",
+        "latteMid": "#C27B3A",
+        "latteBright": "#DF9F57",
+        "mocha": "#9C622E",
+        "mochaMid": "#C6884D",
+        "mochaBright": "#E5B887"
+      },
+      "background": {
+        "dark": "#161618",
+        "darkDim": "#121214",
+        "darkLowest": "#131316",
+        "darkElevated": "#1d1d21",
+        "darkCard": "#1e1e22",
+        "light": "#f4f5f8",
+        "lightDim": "#ebeef2",
+        "lightCard": "rgba(255, 255, 255, 0.85)",
+        "lightHover": "rgba(255, 255, 255, 0.95)",
+        "lightBorder": "rgba(215, 220, 228, 0.7)",
+        "latteCanvas": "#EFE4D6",
+        "latteWindow": "#FAF4EC",
+        "latteSidebar": "#F6EFE6",
+        "latteCard": "#FFFDF9",
+        "latteTrack": "#EDE2D4",
+        "latteBorder": "#E4D5C1",
+        "mochaCanvas": "#120E0C",
+        "mochaWindow": "#17120F",
+        "mochaSidebar": "#1C1613",
+        "mochaCard": "#27201C",
+        "mochaElevated": "#221B17",
+        "mochaTrack": "#342923",
+        "mochaBorder": "#3B2F28"
+      },
+      "accent": {
+        "cyanDark": "#68d3ff",
+        "cyanBeam": "#48b2ff",
+        "cyanLight": "#0284c7",
+        "tealLight": "#00c7be",
+        "emeraldDark": "#30d158",
+        "emeraldLight": "#28cd41",
+        "emeraldLatte": "#2F7D4C",
+        "emeraldMocha": "#6EE7B7",
+        "amberDark": "#ffd60a",
+        "amberLight": "#ff9500",
+        "amberLatte": "#B87A1E",
+        "amberMocha": "#FBBF24",
+        "violet": "#af52de",
+        "dangerDark": "#ff453a",
+        "dangerLight": "#ff3b30",
+        "dangerLatte": "#C94A4A",
+        "dangerMocha": "#F87171"
+      },
+      "text": {
+        "darkPrimary": "#f5f5f7",
+        "darkSecondary": "#e4e2e4",
+        "darkMuted": "#a1a1aa",
+        "lightPrimary": "#1d1d1f",
+        "lightSecondary": "#484e5b",
+        "lightMuted": "#717886",
+        "lattePrimary": "#332316",
+        "latteSecondary": "#5C4430",
+        "latteMuted": "#735B46",
+        "mochaPrimary": "#F4ECE4",
+        "mochaSecondary": "#D1C2B4",
+        "mochaMuted": "#B5A394"
+      }
+    },
+    "typography": {
+      "sans": [
+        "-apple-system",
+        "BlinkMacSystemFont",
+        "SF Pro Text",
+        "SF Pro Display",
+        "PingFang TC",
+        "Noto Sans TC",
+        "Helvetica Neue",
+        "sans-serif"
+      ],
+      "mono": [
+        "SF Mono",
+        "JetBrains Mono",
+        "Menlo",
+        "Monaco",
+        "Consolas",
+        "monospace"
+      ],
+      "fontFeatureSettings": {
+        "mono": "tnum",
+        "ui": "\"cv02\", \"cv03\", \"cv04\", \"cv11\""
+      }
+    },
+    "spacing": {
+      "sidebarWidth": "244px",
+      "topHeaderHeight": "54px",
+      "telemetryRibbonHeight": "92px",
+      "scrollbarWidth": "5px",
+      "unit": "4px"
+    },
+    "radii": {
+      "ribbon": "16px",
+      "card": "14px",
+      "modal": "18px",
+      "pill": "9999px"
+    },
+    "elevation": {
+      "frostedGlass": "backdrop-filter: blur(28px) saturate(180%)",
+      "glassSubtle": "0 4px 20px -2px rgba(0, 0, 0, 0.05), 0 0 1px 1px rgba(0, 0, 0, 0.04)",
+      "glassSheet": "0 25px 60px -15px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.9) inset, 0 1px 3px rgba(0, 0, 0, 0.08)",
+      "latteWindow": "0 24px 70px rgba(110, 68, 30, 0.15)",
+      "mochaWindow": "0 24px 70px rgba(0, 0, 0, 0.45)"
+    },
+    "kinetic": {
+      "shimmerBeamDark": "linear-gradient(90deg, #0A84FF 0%, #48b2ff 60%, #68d3ff 100%)",
+      "shimmerBeamLight": "linear-gradient(90deg, #0071e3 0%, #0284c7 65%, #00c7be 100%)",
+      "shimmerBeamLatte": "linear-gradient(90deg, #9A5B25 0%, #C27B3A 55%, #DF9F57 100%)",
+      "shimmerBeamMocha": "linear-gradient(90deg, #9C622E 0%, #C6884D 55%, #E5B887 100%)",
+      "waveSlide": "waveSlide 2.2s linear infinite",
+      "livePulse": "cubic-bezier(0.22, 1, 0.36, 1)",
+      "springPress": "cubic-bezier(0.34, 1.56, 0.64, 1)"
+    }
+  }
+}

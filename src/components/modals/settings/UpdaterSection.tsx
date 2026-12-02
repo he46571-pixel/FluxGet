@@ -91,7 +91,7 @@ export const UpdaterSection: React.FC<UpdaterSectionProps> = ({ form, setForm, i
     <div className="panel-box" style={{ fontSize: '12px', display: 'grid', gap: '8px' }}>
       <div className="panel-box-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span>版本資訊與雙軌智慧更新 (目前版本 v{updateInfo?.currentVersion ?? '0.8.0'})</span>
+          <span>版本資訊與雙軌智慧更新 (目前版本 v{updateInfo?.currentVersion ?? '1.0.0'})</span>
           {updateInfo?.installMode && (
             <span className="badge badge-accent">
               {updateInfo.installMode === 'portable' ? '可攜版 (Portable ZIP)' : '安裝版 (Installer)'}

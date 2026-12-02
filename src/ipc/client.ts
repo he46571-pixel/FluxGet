@@ -575,6 +575,12 @@ export const fluxClient = {
     }
   },
 
+  async openCloudExplorerWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('open_cloud_explorer_window');
+    }
+  },
+
   async focusMainWindow(): Promise<void> {
     if (isTauriRuntime()) {
       await invoke('focus_main_window');
@@ -833,8 +839,8 @@ export const fluxClient = {
       });
     }
     return {
-      currentVersion: '0.8.0',
-      latestVersion: '0.8.0',
+      currentVersion: '1.0.0',
+      latestVersion: '1.0.0',
       hasUpdate: false,
       releaseUrl: '',
       notes: '',

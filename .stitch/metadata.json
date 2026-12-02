@@ -1,0 +1,48 @@
+{
+  "projectId": "5759362935928807831",
+  "title": "FluxGet v1.0.0",
+  "designSystem": "assets/8311051e46dc4143bab09a26726eec7c",
+  "designSystemName": "FluxGet Sequoia Kinetic Glass",
+  "deviceType": "DESKTOP",
+  "lastSyncTime": "2026-12-02T12:59:00+08:00",
+  "screens": {
+    "v10_main_dark": {
+      "id": "c9265ff9a05b40a3b013ec6226832633",
+      "sourceScreen": "projects/5759362935928807831/screens/c9265ff9a05b40a3b013ec6226832633",
+      "supersedesScreenId": "50507fbc838a4445a0c20708e29394de",
+      "title": "FluxGet v1.0.0 - 主工作區與動態遙測檢視器 (Kinetic Glass)",
+      "width": 2560,
+      "height": 2048,
+      "localPng": ".stitch/designs/v10-main-dark.png",
+      "localHtml": ".stitch/designs/v10-main-dark.html"
+    },
+    "v10_table_light": {
+      "id": "c866ad8c35ba4f7bbcc151182ffd012e",
+      "sourceScreen": "projects/5759362935928807831/screens/c866ad8c35ba4f7bbcc151182ffd012e",
+      "supersedesScreenId": "3cf9ed8e89df483b9bd3ffdb5507ee45",
+      "title": "FluxGet v1.0.0 - 新增下載任務 (Sequoia Kinetic Glass Light)",
+      "width": 2560,
+      "height": 2048,
+      "localPng": ".stitch/designs/v10-table-light.png",
+      "localHtml": ".stitch/designs/v10-table-light.html"
+    },
+    "v10_latte_light": {
+      "id": "node_10379851453431259710",
+      "sourceScreen": "projects/985979555903951279/screens/node_10379851453431259710",
+      "title": "FluxGet v1.0.0 - 主工作區 (01 海鹽焦糖拿鐵)",
+      "width": 1280,
+      "height": 1024,
+      "localPng": ".stitch/designs/v10-latte-light.jpg",
+      "localHtml": ".stitch/designs/v10-latte-light.html"
+    },
+    "v10_mocha_dark": {
+      "id": "node_16208226968865188673",
+      "sourceScreen": "projects/985979555903951279/screens/node_16208226968865188673",
+      "title": "FluxGet v1.0.0 - 主工作區 (03 深焙黑糖焙茶)",
+      "width": 1280,
+      "height": 1024,
+      "localPng": ".stitch/designs/v10-mocha-dark.jpg",
+      "localHtml": ".stitch/designs/v10-mocha-dark.html"
+    }
+  }
+}

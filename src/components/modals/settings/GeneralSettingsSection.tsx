@@ -1,22 +1,38 @@
 import React from 'react';
-import { FolderOpen, HardDrive } from 'lucide-react';
+import { Check, FolderOpen, HardDrive } from 'lucide-react';
+import {
+  APP_THEMES,
+  MOTION_INTENSITY_OPTIONS,
+  SPEED_SMOOTHING_OPTIONS,
+} from '../../../data/kineticConfig';
 import { fluxClient } from '../../../ipc/client';
-import type { DiskSpaceInfo, DuplicateAction, EngineSettings } from '../../../ipc/types';
+import type {
+  AppTheme,
+  DiskSpaceInfo,
+  DuplicateAction,
+  EngineSettings,
+  MotionIntensity,
+  SpeedSmoothingMode,
+} from '../../../ipc/types';
 import type { UiStyle } from '../../../stores/useDownloadStore';
 import { formatBytes } from '../../../utils/format';
 
-interface GeneralSettingsSectionProps {
-  form: EngineSettings;
-  setForm: React.Dispatch<React.SetStateAction<EngineSettings | null>>;
-  inTauri: boolean;
-  diskInfo: DiskSpaceInfo | null;
-  setDiskInfo: React.Dispatch<React.SetStateAction<DiskSpaceInfo | null>>;
-  uiStyle: UiStyle;
-  setUiStyle: (style: UiStyle) => void;
-  telemetryIntervalMs: number;
-  setTelemetryIntervalMs: (ms: number) => void;
-  autostart: boolean;
-  onToggleAutostart: (checked: boolean) => Promise<void>;
+export interface GeneralSettingsSectionProps {
+  readonly form: EngineSettings;
+  readonly setForm: React.Dispatch<React.SetStateAction<EngineSettings | null>>;
+  readonly inTauri: boolean;
+  readonly diskInfo: DiskSpaceInfo | null;
+  readonly setDiskInfo: React.Dispatch<React.SetStateAction<DiskSpaceInfo | null>>;
+  readonly uiStyle: UiStyle;
+  readonly setUiStyle: (style: UiStyle) => void;
+  readonly theme: AppTheme;
+  readonly setTheme: (theme: AppTheme) => void;
+  readonly motionIntensity: MotionIntensity;
+  readonly setMotionIntensity: (intensity: MotionIntensity) => void;
+  readonly telemetryIntervalMs: number;
+  readonly setTelemetryIntervalMs: (ms: number) => void;
+  readonly autostart: boolean;
+  readonly onToggleAutostart: (checked: boolean) => Promise<void>;
 }
 
 export const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
@@ -27,6 +43,10 @@ export const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
   setDiskInfo,
   uiStyle,
   setUiStyle,
+  theme,
+  setTheme,
+  motionIntensity,
+  setMotionIntensity,
   telemetryIntervalMs,
   setTelemetryIntervalMs,
   autostart,
@@ -157,8 +177,12 @@ export const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
           >
             <span style={{ fontSize: '18px', marginRight: '6px' }}>🍎</span>
             <div>
-              <div style={{ fontWeight: 600, fontSize: '12.5px' }}>Apple macOS 風格</div>
-              <div style={{ fontSize: '10.5px', opacity: 0.8 }}>交通燈視窗、毛玻璃、膠囊分段、SF Pro</div>
+              <div style={{ fontWeight: 600, fontSize: '12.5px' }}>
+                Apple macOS Sequoia Kinetic 動感版 (v1.0.0 預設)
+              </div>
+              <div style={{ fontSize: '10.5px', opacity: 0.8 }}>
+                浮動毛玻璃側邊欄、動感速率波形橫幅與波浪進度條
+              </div>
             </div>
           </button>
 
@@ -180,6 +204,70 @@ export const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
               <div style={{ fontSize: '10.5px', opacity: 0.8 }}>微軟原生 Mica 雲母、標準控制項</div>
             </div>
           </button>
+        </div>
+      </div>
+
+      <div className="form-field">
+        <label>介面色系佈景主題 (4 款配色即時切換)</label>
+        <div className="settings-theme-grid">
+          {APP_THEMES.map((item) => {
+            const active = theme === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`settings-theme-card ${active ? 'active' : ''}`}
+                onClick={() => {
+                  setTheme(item.id);
+                  setForm({ ...form, theme: item.id });
+                }}
+              >
+                <span className={`theme-swatch ${item.swatchClass}`} aria-hidden="true" />
+                <span className="settings-theme-copy">
+                  <span className="settings-theme-title">{item.label}</span>
+                  <span className="settings-theme-desc">{item.description}</span>
+                </span>
+                {active && <Check size={14} className="theme-popover-check" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="form-row-2">
+        <div className="form-field">
+          <label>下載速率穩定平滑度（雙緩衝寫檔＋滑動窗除毛刺）</label>
+          <select
+            value={form.speedSmoothingMode ?? 'balanced'}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                speedSmoothingMode: e.target.value as SpeedSmoothingMode,
+              })
+            }
+            className="select-control"
+          >
+            {SPEED_SMOOTHING_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="form-field">
+          <label>介面動態特效強度（波形曲線／波浪進度／滾動數字）</label>
+          <select
+            value={motionIntensity}
+            onChange={(e) => setMotionIntensity(e.target.value as MotionIntensity)}
+            className="select-control"
+          >
+            {MOTION_INTENSITY_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 

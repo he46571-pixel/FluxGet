@@ -657,42 +657,51 @@ export const AddTaskModal: React.FC = () => {
     <div className="modal-backdrop" onClick={closeAddModal}>
       <div className="modal-card" style={{ width: 'min(680px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-            <h2>新增下載任務</h2>
-            <div className="segmented-switch" role="tablist">
-              <button
-                type="button"
-                className={`segmented-btn ${tab === 'direct' ? 'active' : ''}`}
-                onClick={() => setTab('direct')}
-              >
-                <Plus size={13} /> 一般檔案
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${tab === 'media' ? 'active' : ''}`}
-                onClick={() => setTab('media')}
-              >
-                <Video size={13} /> 影音平台 (YouTube / 串流)
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${tab === 'batch' ? 'active' : ''}`}
-                onClick={() => setTab('batch')}
-              >
-                <Layers size={13} /> 批次匯入
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${tab === 'grabber' ? 'active' : ''}`}
-                onClick={() => setTab('grabber')}
-              >
-                <Globe size={13} /> 網頁爬蟲
-              </button>
+          <div className="modal-title-group">
+            <div className="modal-title-icon">
+              <Download size={18} />
+            </div>
+            <div>
+              <h2>新增下載任務</h2>
+              <div className="modal-subtitle">智能自動解析協議、伺服器支援度與多線程分段</div>
             </div>
           </div>
           <button type="button" className="btn btn-icon btn-ghost" onClick={closeAddModal}>
             <X size={16} />
           </button>
+        </div>
+
+        <div className="modal-tabs-bar">
+          <div className="segmented-switch" role="tablist">
+            <button
+              type="button"
+              className={`segmented-btn ${tab === 'direct' ? 'active' : ''}`}
+              onClick={() => setTab('direct')}
+            >
+              <Plus size={13} /> 一般直連
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${tab === 'media' ? 'active' : ''}`}
+              onClick={() => setTab('media')}
+            >
+              <Video size={13} /> 影音串流
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${tab === 'batch' ? 'active' : ''}`}
+              onClick={() => setTab('batch')}
+            >
+              <Layers size={13} /> 批次匯入
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${tab === 'grabber' ? 'active' : ''}`}
+              onClick={() => setTab('grabber')}
+            >
+              <Globe size={13} /> 全站嗅探
+            </button>
+          </div>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)}>

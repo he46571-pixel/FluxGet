@@ -36,11 +36,11 @@ import {
   formatBytes,
   formatEta,
   formatPercent,
-  formatSpeed,
   getProgressRatio,
   statusLabel,
 } from '../../utils/format';
-import { SegmentMapCanvas } from '../inspector/SegmentMapCanvas';
+import { KineticProgressBar } from '../kinetic/KineticProgressBar';
+import { RollingSpeedValue } from '../kinetic/RollingSpeedValue';
 
 export function renderCategoryIcon(category: Category, size = 18) {
   switch (category) {
@@ -61,18 +61,18 @@ export function renderCategoryIcon(category: Category, size = 18) {
   }
 }
 
-interface TaskCardItemProps {
-  task: DownloadTask;
-  isSelected: boolean;
-  isChecked: boolean;
-  onSelectInspect: (taskId: string, mode: 'drawer' | 'floating') => void;
-  onToggleCheck: (taskId: string) => void;
-  onPause: (taskId: string) => void;
-  onResume: (taskId: string) => void;
-  onDelete: (taskId: string) => void;
-  onFixError: (task: DownloadTask) => void;
-  onPreviewArchive: (task: DownloadTask) => void;
-  onContextMenu: (taskId: string, x: number, y: number) => void;
+export interface TaskCardItemProps {
+  readonly task: DownloadTask;
+  readonly isSelected: boolean;
+  readonly isChecked: boolean;
+  readonly onSelectInspect: (taskId: string, mode: 'drawer' | 'floating') => void;
+  readonly onToggleCheck: (taskId: string) => void;
+  readonly onPause: (taskId: string) => void;
+  readonly onResume: (taskId: string) => void;
+  readonly onDelete: (taskId: string) => void;
+  readonly onFixError: (task: DownloadTask) => void;
+  readonly onPreviewArchive: (task: DownloadTask) => void;
+  readonly onContextMenu: (taskId: string, x: number, y: number) => void;
 }
 
 const TaskCardItem = React.memo<TaskCardItemProps>(
@@ -99,6 +99,18 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
     const ratio = getProgressRatio(task.downloadedBytes, task.totalBytes);
     const inTauri = isTauriRuntime();
     const errorAdvice = diagnoseTaskError(task);
+    const isBtTask = parseBtUnifiedId(task.id) !== null;
+    const iconToneClass = isBtTask
+      ? 'icon-bt'
+      : isCompleted
+        ? 'icon-completed'
+        : task.status === 'error'
+          ? 'icon-error'
+          : task.status === 'paused'
+            ? 'icon-paused'
+            : isRunning
+              ? 'icon-active'
+              : '';
 
     return (
       <div
@@ -120,7 +132,7 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
               onChange={() => onToggleCheck(task.id)}
               className="task-checkbox"
             />
-            <div className="file-type-icon">{renderCategoryIcon(task.category, 18)}</div>
+            <div className={`file-type-icon ${iconToneClass}`}>{renderCategoryIcon(task.category, 18)}</div>
             <div className="task-title-wrap">
               <div className="task-filename" title={task.filename}>
                 {task.filename}
@@ -250,11 +262,11 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
           >
             {isRunning && (
               <div style={{ textAlign: 'right', marginRight: '6px' }} className="num-tabular">
-                <div style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--accent-text)' }}>
-                  {formatSpeed(task.speedBps)}
+                <div style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--status-success)' }}>
+                  <RollingSpeedValue speedBps={task.speedBps} prefix="↓ " />
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  剩餘 {formatEta(task.etaSeconds)}
+                  剩餘 {formatEta(task.etaSeconds)} · 穩態
                 </div>
               </div>
             )}
@@ -350,31 +362,13 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
           </div>
         </div>
 
-        {task.segments.length > 1 && task.status !== 'completed' ? (
-          <SegmentMapCanvas
-            totalBytes={task.totalBytes}
-            downloadedBytes={task.downloadedBytes}
-            status={task.status}
-            segments={task.segments}
-            variant="mini"
-            height={8}
-          />
-        ) : (
-          <div className="progress-track">
-            <div
-              className={`progress-fill ${
-                task.status === 'completed'
-                  ? 'completed'
-                  : task.status === 'paused'
-                    ? 'paused'
-                    : task.status === 'error'
-                      ? 'error'
-                      : ''
-              }`}
-              style={{ width: `${(task.status === 'completed' ? 1 : ratio) * 100}%` }}
-            />
-          </div>
-        )}
+        <KineticProgressBar
+          percent={task.status === 'completed' ? 100 : ratio * 100}
+          status={task.status}
+          speedBps={task.speedBps}
+          etaSeconds={task.etaSeconds}
+          showMetaRow
+        />
 
         {task.autoUploadNote && (
           <div
@@ -453,8 +447,8 @@ const TaskCardItem = React.memo<TaskCardItemProps>(
   },
 );
 
-interface BasicCardListViewProps {
-  tasks: DownloadTask[];
+export interface BasicCardListViewProps {
+  readonly tasks: DownloadTask[];
 }
 
 export const BasicCardListView: React.FC<BasicCardListViewProps> = ({ tasks }) => {

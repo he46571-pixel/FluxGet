@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { SegmentSnapshot, TaskStatus } from '../../ipc/types';
+import { useDownloadStore } from '../../stores/useDownloadStore';
 
-interface SegmentMapCanvasProps {
-  totalBytes: number;
-  downloadedBytes: number;
-  status: TaskStatus;
-  segments: SegmentSnapshot[];
-  variant?: 'grid' | 'mini';
-  height?: number;
+export interface SegmentMapCanvasProps {
+  readonly totalBytes: number;
+  readonly downloadedBytes: number;
+  readonly status: TaskStatus;
+  readonly segments: readonly SegmentSnapshot[];
+  readonly variant?: 'grid' | 'mini';
+  readonly height?: number;
 }
 
 const SegmentMapCanvasInner: React.FC<SegmentMapCanvasProps> = ({
@@ -18,6 +19,7 @@ const SegmentMapCanvasInner: React.FC<SegmentMapCanvasProps> = ({
   variant = 'grid',
   height,
 }) => {
+  const theme = useDownloadStore((s) => s.theme);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState<{ w: number; h: number }>({
     w: 240,
@@ -68,18 +70,17 @@ const SegmentMapCanvasInner: React.FC<SegmentMapCanvasProps> = ({
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-    const isApple = document.documentElement.getAttribute('data-style') === 'apple';
-    const emptyColor = isLight
-      ? (isApple ? 'rgba(0, 0, 0, 0.05)' : 'rgba(15, 23, 42, 0.09)')
-      : (isApple ? 'rgba(255, 255, 255, 0.08)' : 'rgba(148, 163, 184, 0.12)');
-    const doneColor = status === 'completed'
-      ? (isApple ? '#30D158' : '#10b981')
-      : (isApple ? '#0A84FF' : '#0ea5e9');
-    const completedGreen = isApple ? '#30D158' : '#10b981';
-    const headColor = isApple ? '#64D2FF' : '#38bdf8';
-    const stealColor = isApple ? '#BF5AF2' : '#22d3ee';
-    const warnColor = isApple ? '#FF9F0A' : '#f59e0b';
+    const cs = getComputedStyle(document.documentElement);
+    const emptyColor = cs.getPropertyValue('--progress-track-bg').trim() || 'rgba(148, 163, 184, 0.14)';
+    const accentPrimary = cs.getPropertyValue('--accent-primary').trim() || '#0A84FF';
+    const completedGreen = cs.getPropertyValue('--status-success').trim() || '#30D158';
+    const doneColor = status === 'completed' ? completedGreen : accentPrimary;
+    const headColor =
+      cs.getPropertyValue('--kinetic-beam-to').trim() ||
+      cs.getPropertyValue('--accent-text').trim() ||
+      '#64D2FF';
+    const stealColor = cs.getPropertyValue('--status-bt').trim() || '#BF5AF2';
+    const warnColor = cs.getPropertyValue('--status-warning').trim() || '#FF9F0A';
 
     if (variant === 'mini') {
       ctx.fillStyle = emptyColor;
@@ -189,7 +190,7 @@ const SegmentMapCanvasInner: React.FC<SegmentMapCanvasProps> = ({
     }
 
     ctx.restore();
-  }, [size, totalBytes, downloadedBytes, status, segments, variant]);
+  }, [size, totalBytes, downloadedBytes, status, segments, variant, theme]);
 
   return (
     <canvas

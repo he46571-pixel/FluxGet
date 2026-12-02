@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for FluxGet desktop windows on Windows 11 and Windows 10",
-  "windows": ["main", "inspector-*", "dropzone"],
+  "windows": ["main", "inspector-*", "dropzone", "cloud-explorer"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",

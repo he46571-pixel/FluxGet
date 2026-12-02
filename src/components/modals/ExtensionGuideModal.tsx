@@ -14,7 +14,7 @@ export const ExtensionGuideModal: React.FC = () => {
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Globe size={17} /> Chrome / Edge 類 IDM 自動接管與影音嗅探 (v0.8.0)
+            <Globe size={17} /> Chrome / Edge 類 IDM 自動接管與影音嗅探 (v1.0.0)
           </h2>
           <button type="button" className="btn btn-icon btn-ghost" onClick={() => setOpen(false)}>
             <X size={16} />
@@ -37,7 +37,7 @@ export const ExtensionGuideModal: React.FC = () => {
               <li>
                 開啟瀏覽器網址列輸入 <span className="mono">edge://extensions</span> 或{' '}
                 <span className="mono">chrome://extensions</span>，打開右上角「開發人員模式」，點擊「載入未封裝項目」選擇{' '}
-                <span className="mono">browser-extension/</span>（或已載入者點擊「重新整理」套用 v0.8.0）。
+                <span className="mono">browser-extension/</span>（或已載入者點擊「重新整理」套用 v1.0.0）。
               </li>
               <li>
                 <strong>類 IDM 網頁懸浮下載鈕：</strong>瀏覽 YouTube、Bilibili、TikTok、X、IG 或任何含 HTML5 影片的網頁時，影片右上角會出現「⚡ FluxGet 下載此影片」懸浮膠囊，點擊即可連同 Cookie 送入 FluxGet 選擇 4K/1080p/MP3。

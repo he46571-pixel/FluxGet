@@ -95,7 +95,7 @@ export const DropzoneCapsule: React.FC = () => {
       void fluxClient
         .getSettings()
         .then((s) => {
-          setMiniTheme(s.theme === 'light' ? 'light' : 'dark');
+          setMiniTheme(s.theme === 'light' || s.theme === 'latte' ? 'light' : 'dark');
         })
         .catch(() => {});
     }

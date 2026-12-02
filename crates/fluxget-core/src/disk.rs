@@ -152,11 +152,13 @@ fn write_once_at(file: &File, offset: u64, data: &[u8]) -> io::Result<usize> {
     file.write_at(data, offset)
 }
 
-/// Per-worker 512 KB pooled coalescing write buffer to minimize random IOPS and protect HDD/SSD longevity.
+/// Per-worker async double-buffered 1 MB coalescing writer so disk I/O runs concurrently
+/// with network reads without stalling download throughput.
 pub struct BufferedSegmentWriter {
     disk: Arc<RandomAccessFile>,
     buffer: Vec<u8>,
     buffer_start_offset: u64,
+    pending_flush: Option<tokio::task::JoinHandle<io::Result<()>>>,
 }
 
 impl BufferedSegmentWriter {
@@ -165,14 +167,41 @@ impl BufferedSegmentWriter {
             disk,
             buffer: take_write_buffer(),
             buffer_start_offset: initial_offset,
+            pending_flush: None,
         }
+    }
+
+    async fn await_pending_flush(&mut self) -> io::Result<()> {
+        if let Some(handle) = self.pending_flush.take() {
+            handle
+                .await
+                .map_err(|e| io::Error::other(format!("磁碟執行緒錯誤: {e}")))??;
+        }
+        Ok(())
+    }
+
+    async fn enqueue_flush(&mut self) -> io::Result<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        self.await_pending_flush().await?;
+        let start = self.buffer_start_offset;
+        let payload = std::mem::replace(&mut self.buffer, take_write_buffer());
+        let disk = self.disk.clone();
+        self.pending_flush = Some(tokio::task::spawn_blocking(move || {
+            let res = disk.write_all_at(start, &payload);
+            return_write_buffer(payload);
+            res
+        }));
+        self.buffer_start_offset = start;
+        Ok(())
     }
 
     pub async fn write(&mut self, offset: u64, mut chunk: &[u8]) -> io::Result<()> {
         if !self.buffer.is_empty()
             && self.buffer_start_offset + self.buffer.len() as u64 != offset
         {
-            self.flush().await?;
+            self.enqueue_flush().await?;
         }
 
         let mut cur_offset = offset;
@@ -187,28 +216,15 @@ impl BufferedSegmentWriter {
             cur_offset += take as u64;
 
             if self.buffer.len() >= WRITE_BUFFER_SIZE {
-                self.flush().await?;
+                self.enqueue_flush().await?;
             }
         }
         Ok(())
     }
 
     pub async fn flush(&mut self) -> io::Result<()> {
-        if self.buffer.is_empty() {
-            return Ok(());
-        }
-        let start = self.buffer_start_offset;
-        let payload = std::mem::replace(&mut self.buffer, take_write_buffer());
-        let disk = self.disk.clone();
-        tokio::task::spawn_blocking(move || {
-            let res = disk.write_all_at(start, &payload);
-            return_write_buffer(payload);
-            res
-        })
-        .await
-        .map_err(|e| io::Error::other(format!("磁碟執行緒錯誤: {e}")))??;
-        self.buffer_start_offset = start;
-        Ok(())
+        self.enqueue_flush().await?;
+        self.await_pending_flush().await
     }
 }
 

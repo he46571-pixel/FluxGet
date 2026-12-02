@@ -8,7 +8,6 @@ import {
   Pause,
   Play,
   Power,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +21,7 @@ import { BasicCardListView } from './components/views/BasicCardListView';
 import { ProDataTableView } from './components/views/ProDataTableView';
 import { UploadHistoryView } from './components/views/UploadHistoryView';
 import { TaskInspectorPanel } from './components/inspector/TaskInspectorPanel';
+import { TelemetryRibbon } from './components/kinetic/TelemetryRibbon';
 import { TaskContextMenu } from './components/common/TaskContextMenu';
 import { DeleteConfirmModal } from './components/modals/DeleteConfirmModal';
 import { RefreshUrlModal } from './components/modals/RefreshUrlModal';
@@ -38,12 +38,6 @@ const ExtensionGuideModal = lazy(() =>
 );
 const DownloadBundleModal = lazy(() =>
   import('./components/modals/DownloadBundleModal').then((m) => ({ default: m.DownloadBundleModal })),
-);
-const GoogleDriveModal = lazy(() =>
-  import('./components/modals/GoogleDriveModal').then((m) => ({ default: m.GoogleDriveModal })),
-);
-const WebDavModal = lazy(() =>
-  import('./components/modals/WebDavModal').then((m) => ({ default: m.WebDavModal })),
 );
 const CloudSafetyModal = lazy(() =>
   import('./components/modals/CloudSafetyModal').then((m) => ({ default: m.CloudSafetyModal })),
@@ -116,10 +110,6 @@ export function App() {
   const settingsModalOpen = useDownloadStore((s) => s.settingsModalOpen);
   const extensionGuideOpen = useDownloadStore((s) => s.extensionGuideOpen);
   const bundleModalOpen = useDownloadStore((s) => s.bundleModalOpen);
-  const googleDriveOpen = useDownloadStore((s) => s.googleDriveOpen);
-  const setGoogleDriveOpen = useDownloadStore((s) => s.setGoogleDriveOpen);
-  const webdavOpen = useDownloadStore((s) => s.webdavOpen);
-  const setWebdavOpen = useDownloadStore((s) => s.setWebdavOpen);
   const cloudExplorerOpen = useDownloadStore((s) => s.cloudExplorerOpen);
   const setCloudExplorerOpen = useDownloadStore((s) => s.setCloudExplorerOpen);
   const cloudSafetyOpen = useDownloadStore((s) => s.cloudSafetyOpen);
@@ -134,7 +124,6 @@ export function App() {
   const showToast = useDownloadStore((s) => s.showToast);
   const toast = useDownloadStore((s) => s.toast);
 
-  const setSearchQuery = useDownloadStore((s) => s.setSearchQuery);
   const openAddModal = useDownloadStore((s) => s.openAddModal);
   const selectAllFiltered = useDownloadStore((s) => s.selectAllFiltered);
   const clearSelection = useDownloadStore((s) => s.clearSelection);
@@ -396,62 +385,52 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <TopHeader />
+      <Sidebar />
 
-      <div className="workspace-body">
-        <Sidebar />
+      <div className="workspace-main">
+        <TopHeader searchInputRef={searchInputRef} />
 
         <main className="content-column">
           <div className="sub-filter-bar">
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <div className="search-box">
-                <Search size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-                <input
-                  ref={searchInputRef}
-                  id="task-search-input"
-                  type="text"
-                  placeholder="搜尋檔名 / 網域 / 語法 ext:mp4 status:error >100mb (Ctrl+F)..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
-              </div>
+              {filteredTasks.length > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: '30px', padding: '0 11px', fontSize: '12px' }}
+                  onClick={() => selectAllFiltered(filteredIds)}
+                  title="全選 / 取消全選目前顯示的任務"
+                >
+                  <CheckSquare size={13} />{' '}
+                  {filteredIds.every((id) => selectedIds.includes(id))
+                    ? `取消全選 (${filteredTasks.length} 項)`
+                    : `全選 (${filteredTasks.length} 項)`}
+                </button>
+              )}
 
               {errorTaskIds.length > 0 && (
                 <button
                   type="button"
                   className="btn btn-danger-soft"
-                  style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                  style={{ height: '30px', padding: '0 11px', fontSize: '12px' }}
                   onClick={() => void batchResume(errorTaskIds)}
                   title="一鍵重新啟動所有失敗的下載任務"
                 >
                   <Play size={13} /> 重試失敗 ({errorTaskIds.length})
                 </button>
               )}
-
-              {filteredTasks.length > 0 && (
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                  onClick={() => selectAllFiltered(filteredIds)}
-                  title="全選 / 取消全選目前顯示的任務"
-                >
-                  <CheckSquare size={13} />{' '}
-                  {filteredIds.every((id) => selectedIds.includes(id)) ? '取消全選' : '全選'}
-                </button>
-              )}
             </div>
 
-            <div className="batch-action-bar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               {selectedIds.length > 0 && (
-                <>
+                <div className="batch-action-bar">
                   <span className="badge badge-accent num-tabular">
                     已選 {selectedIds.length} 項
                   </span>
                   <button
                     type="button"
                     className="btn"
-                    style={{ height: '28px', padding: '0 9px', fontSize: '12px' }}
+                    style={{ height: '26px', padding: '0 9px', fontSize: '12px' }}
                     onClick={() => void batchResume(selectedIds)}
                   >
                     <Play size={12} /> 批次繼續
@@ -459,7 +438,7 @@ export function App() {
                   <button
                     type="button"
                     className="btn"
-                    style={{ height: '28px', padding: '0 9px', fontSize: '12px' }}
+                    style={{ height: '26px', padding: '0 9px', fontSize: '12px' }}
                     onClick={() => void batchPause(selectedIds)}
                   >
                     <Pause size={12} /> 批次暫停
@@ -467,7 +446,7 @@ export function App() {
                   <button
                     type="button"
                     className="btn btn-danger-soft"
-                    style={{ height: '28px', padding: '0 9px', fontSize: '12px' }}
+                    style={{ height: '26px', padding: '0 9px', fontSize: '12px' }}
                     onClick={() => openDeleteConfirm(selectedIds)}
                   >
                     <Trash2 size={12} /> 批次刪除
@@ -475,19 +454,19 @@ export function App() {
                   <button
                     type="button"
                     className="btn btn-icon btn-ghost"
-                    style={{ width: '26px', height: '26px' }}
+                    style={{ width: '24px', height: '24px' }}
                     onClick={clearSelection}
                     title="清除選取"
                   >
                     <X size={13} />
                   </button>
-                </>
+                </div>
               )}
 
               <button
                 type="button"
                 className="btn"
-                style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                style={{ height: '30px', padding: '0 11px', fontSize: '12px' }}
                 onClick={() => openAddModal('', 'batch')}
                 title="一次貼上多行網址或數字範圍批次下載"
               >
@@ -496,16 +475,24 @@ export function App() {
 
               <div
                 className="speed-meter-box"
-                style={{ height: '30px', padding: '0 8px', gap: '5px' }}
+                style={{ height: '30px', padding: '0 10px', gap: '5px' }}
                 title="全部佇列下載完成後自動執行的動作"
               >
-                <Power size={13} style={{ color: postCompleteAction === 'none' ? 'var(--text-muted)' : 'var(--status-warning)' }} />
+                <Power
+                  size={13}
+                  style={{
+                    color: postCompleteAction === 'none' ? 'var(--text-muted)' : 'var(--status-warning)',
+                  }}
+                />
                 <select
                   aria-label="完成後動作"
                   value={postCompleteAction}
                   onChange={(e) => setPostCompleteAction(e.target.value as PostCompleteAction)}
                   style={{
                     border: 'none',
+                    borderLeft: 'none',
+                    paddingLeft: '2px',
+                    marginLeft: 0,
                     background: 'transparent',
                     color: 'var(--text-secondary)',
                     fontSize: '11.5px',
@@ -520,6 +507,8 @@ export function App() {
               </div>
             </div>
           </div>
+
+          {statusFilter !== 'uploads' && <TelemetryRibbon />}
 
           <div className="list-viewport">
             {statusFilter === 'uploads' ? (
@@ -543,12 +532,6 @@ export function App() {
         {settingsModalOpen && <SettingsModal />}
         {extensionGuideOpen && <ExtensionGuideModal />}
         {bundleModalOpen && <DownloadBundleModal />}
-        {googleDriveOpen && (
-          <GoogleDriveModal open={googleDriveOpen} onClose={() => setGoogleDriveOpen(false)} />
-        )}
-        {webdavOpen && (
-          <WebDavModal open={webdavOpen} onClose={() => setWebdavOpen(false)} />
-        )}
         {cloudExplorerOpen && (
           <CloudExplorerModal open={cloudExplorerOpen} onClose={() => setCloudExplorerOpen(false)} />
         )}

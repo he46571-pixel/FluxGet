@@ -297,6 +297,10 @@ pub fn run() {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let dropzone_open = window.app_handle().get_webview_window("dropzone").is_some();
+                    let cloud_open = window
+                        .app_handle()
+                        .get_webview_window("cloud-explorer")
+                        .is_some();
                     if let Some(state) = window.try_state::<AppState>() {
                         let always_tray = state.engine.get_settings().always_minimize_to_tray;
                         let has_running = state.engine.list_tasks().iter().any(|t| {
@@ -305,13 +309,13 @@ pub fn run() {
                                 TaskStatus::Downloading | TaskStatus::Probing | TaskStatus::Verifying
                             )
                         }) || state.engine.bt_has_active();
-                        if always_tray || has_running || dropzone_open {
+                        if always_tray || has_running || dropzone_open || cloud_open {
                             api.prevent_close();
                             let _ = window.hide();
                         } else {
                             state.engine.shutdown();
                         }
-                    } else if dropzone_open {
+                    } else if dropzone_open || cloud_open {
                         api.prevent_close();
                         let _ = window.hide();
                     }
@@ -398,6 +402,7 @@ pub fn run() {
             commands::cloud_sync_pull_cmd,
             commands::mcp_get_client_config_cmd,
             commands::open_dropzone_window,
+            commands::open_cloud_explorer_window,
             commands::focus_main_window,
             commands::compute_task_hashes_cmd,
             commands::bt_probe_cmd,

@@ -596,7 +596,9 @@ pub async fn pull_envelope_from_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{AutoUploadTarget, DuplicateAction, UpdateChannel, DEFAULT_CONNECTIONS};
+    use crate::models::{
+        AutoUploadTarget, DuplicateAction, SpeedSmoothingMode, UpdateChannel, DEFAULT_CONNECTIONS,
+    };
     use crate::remote_browse::RemoteTargetKind;
 
     fn dummy_settings() -> EngineSettings {
@@ -664,6 +666,7 @@ mod tests {
             doh_provider: DohProvider::Cloudflare,
             doh_custom_url: String::new(),
             prefer_http3: false,
+            speed_smoothing_mode: SpeedSmoothingMode::Balanced,
         }
     }
 

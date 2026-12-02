@@ -31,6 +31,10 @@ export const SettingsModal: React.FC = () => {
   const installingMediaTools = useDownloadStore((s) => s.installingMediaTools);
   const uiStyle = useDownloadStore((s) => s.uiStyle);
   const setUiStyle = useDownloadStore((s) => s.setUiStyle);
+  const theme = useDownloadStore((s) => s.theme);
+  const setTheme = useDownloadStore((s) => s.setTheme);
+  const motionIntensity = useDownloadStore((s) => s.motionIntensity);
+  const setMotionIntensity = useDownloadStore((s) => s.setMotionIntensity);
   const telemetryIntervalMs = useDownloadStore((s) => s.telemetryIntervalMs);
   const setTelemetryIntervalMs = useDownloadStore((s) => s.setTelemetryIntervalMs);
   const setOpen = useDownloadStore((s) => s.setSettingsModalOpen);
@@ -172,6 +176,10 @@ export const SettingsModal: React.FC = () => {
                 setDiskInfo={setDiskInfo}
                 uiStyle={uiStyle}
                 setUiStyle={setUiStyle}
+                theme={theme}
+                setTheme={setTheme}
+                motionIntensity={motionIntensity}
+                setMotionIntensity={setMotionIntensity}
                 telemetryIntervalMs={telemetryIntervalMs}
                 setTelemetryIntervalMs={setTelemetryIntervalMs}
                 autostart={autostart}

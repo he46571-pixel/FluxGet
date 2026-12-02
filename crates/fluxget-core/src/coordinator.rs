@@ -5,8 +5,8 @@ use crate::disk::{
 use crate::limiter::{HostPool, TokenBucketLimiter};
 use crate::models::{
     compute_smart_connections, Category, DownloadTask, EngineSettings, LogLevel, ProbeRequest,
-    ProbeResult, SegmentSnapshot, SegmentState, TaskDetailSnapshot, TaskStatus, TaskTuningUpdate,
-    WorkerLogEntry, MAX_CONNECTIONS, MIN_CONNECTIONS,
+    ProbeResult, SegmentSnapshot, SegmentState, SpeedSmoothingMode, TaskDetailSnapshot,
+    TaskStatus, TaskTuningUpdate, WorkerLogEntry, MAX_CONNECTIONS, MIN_CONNECTIONS,
 };
 use crate::network_routing::{ProxyClientPool, HTTP3_COMPILED};
 use crate::platform::{get_available_disk_space, sanitize_windows_filename};
@@ -45,6 +45,178 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn push_window_sample(
+    samples: &mut VecDeque<(f64, u64)>,
+    dt_secs: f64,
+    bytes: u64,
+    max_window_secs: f64,
+) {
+    samples.push_back((dt_secs, bytes));
+    let mut total_dt: f64 = samples.iter().map(|(d, _)| *d).sum();
+    while samples.len() > 1 && total_dt > max_window_secs {
+        if let Some((old_dt, _)) = samples.front().copied() {
+            if total_dt - old_dt >= max_window_secs * 0.85 {
+                samples.pop_front();
+                total_dt -= old_dt;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn sliding_window_bps(samples: &VecDeque<(f64, u64)>, window_secs: f64) -> f64 {
+    let mut sum_dt = 0.0f64;
+    let mut sum_bytes = 0u64;
+    for &(dt, b) in samples.iter().rev() {
+        sum_dt += dt;
+        sum_bytes = sum_bytes.saturating_add(b);
+        if sum_dt >= window_secs {
+            break;
+        }
+    }
+    if sum_dt > 0.0 {
+        (sum_bytes as f64) / sum_dt
+    } else {
+        0.0
+    }
+}
+
+fn continuous_alpha(dt_secs: f64, tau_secs: f64) -> f64 {
+    (1.0 - (-dt_secs / tau_secs).exp()).clamp(0.015, 0.85)
+}
+
+#[derive(Default)]
+struct SegmentRateSmoother {
+    samples: VecDeque<(f64, u64)>,
+    ema_bps: f64,
+}
+
+impl SegmentRateSmoother {
+    fn reset(&mut self) {
+        self.samples.clear();
+        self.ema_bps = 0.0;
+    }
+
+    fn push(&mut self, dt_secs: f64, bytes: u64, active: bool) -> u64 {
+        if !active {
+            self.reset();
+            return 0;
+        }
+        if dt_secs <= 0.0 {
+            return self.ema_bps.round().max(0.0) as u64;
+        }
+        push_window_sample(&mut self.samples, dt_secs, bytes, 2.2);
+        let win_bps = sliding_window_bps(&self.samples, 2.0);
+        if self.ema_bps <= 1.0 {
+            self.ema_bps = win_bps;
+        } else {
+            let alpha = continuous_alpha(dt_secs, 0.45);
+            self.ema_bps = self.ema_bps * (1.0 - alpha) + win_bps * alpha;
+        }
+        self.ema_bps.round().max(0.0) as u64
+    }
+}
+
+#[derive(Default)]
+pub struct RateSmoother {
+    samples: VecDeque<(f64, u64)>,
+    display_bps: f64,
+    eta_bps: f64,
+    warmup_secs: f64,
+    zero_streak: u8,
+}
+
+impl RateSmoother {
+    pub fn reset(&mut self) {
+        self.samples.clear();
+        self.display_bps = 0.0;
+        self.eta_bps = 0.0;
+        self.warmup_secs = 0.0;
+        self.zero_streak = 0;
+    }
+
+    pub fn push(
+        &mut self,
+        dt_secs: f64,
+        bytes: u64,
+        mode: SpeedSmoothingMode,
+        active: bool,
+    ) -> (u64, u64) {
+        if !active {
+            self.reset();
+            return (0, 0);
+        }
+        if dt_secs <= 0.0 {
+            return (
+                self.display_bps.round().max(0.0) as u64,
+                self.eta_bps.round().max(0.0) as u64,
+            );
+        }
+
+        self.warmup_secs = (self.warmup_secs + dt_secs).min(30.0);
+        if bytes > 0 {
+            self.zero_streak = 0;
+        } else {
+            self.zero_streak = self.zero_streak.saturating_add(1);
+        }
+
+        push_window_sample(&mut self.samples, dt_secs, bytes, 5.5);
+        let (win_secs, tau_secs) = match mode {
+            SpeedSmoothingMode::Fast => (1.5, 0.35),
+            SpeedSmoothingMode::Balanced => (3.0, 0.75),
+            SpeedSmoothingMode::Smooth => (5.0, 1.40),
+        };
+
+        let raw_win_bps = sliding_window_bps(&self.samples, win_secs);
+        let target_bps =
+            if self.warmup_secs >= 0.6 && self.display_bps > 16_384.0 && self.zero_streak < 15 {
+                raw_win_bps.clamp(self.display_bps * 0.45, self.display_bps * 1.85)
+            } else {
+                raw_win_bps
+            };
+
+        if self.display_bps <= 1.0 {
+            self.display_bps = target_bps;
+        } else {
+            let base_alpha = continuous_alpha(dt_secs, tau_secs);
+            let rel_diff = (target_bps - self.display_bps).abs() / self.display_bps.max(1.0);
+            let alpha = if rel_diff < 0.015 {
+                base_alpha * 0.25
+            } else {
+                base_alpha
+            };
+            self.display_bps = self.display_bps * (1.0 - alpha) + target_bps * alpha;
+            if self.zero_streak >= 25 && self.display_bps < 512.0 {
+                self.display_bps = 0.0;
+            }
+        }
+
+        let eta_win_bps = sliding_window_bps(&self.samples, 5.0);
+        let eta_target = if self.display_bps <= 1.0 {
+            0.0
+        } else if self.warmup_secs >= 1.0 && self.eta_bps > 16_384.0 && self.zero_streak < 20 {
+            eta_win_bps.clamp(self.eta_bps * 0.55, self.eta_bps * 1.65)
+        } else {
+            eta_win_bps
+        };
+        if self.eta_bps <= 1.0 {
+            self.eta_bps = eta_target;
+        } else {
+            let alpha_eta = (1.0 - (-dt_secs / 2.0).exp()).clamp(0.01, 0.5);
+            self.eta_bps = self.eta_bps * (1.0 - alpha_eta) + eta_target * alpha_eta;
+            if self.display_bps < 1.0 {
+                self.eta_bps = 0.0;
+            }
+        }
+
+        (
+            self.display_bps.round().max(0.0) as u64,
+            self.eta_bps.round().max(0.0) as u64,
+        )
+    }
+}
+
 pub struct LiveSegment {
     pub id: u32,
     pub start: u64,
@@ -52,6 +224,7 @@ pub struct LiveSegment {
     pub end: AtomicU64,
     pub window_bytes: AtomicU64,
     pub ema_speed_bps: AtomicU64,
+    rate_smoother: Mutex<SegmentRateSmoother>,
     pub retries: AtomicU32,
     pub assigned: AtomicBool,
     pub started_at_ms: AtomicU64,
@@ -70,6 +243,7 @@ impl LiveSegment {
             end: AtomicU64::new(end),
             window_bytes: AtomicU64::new(0),
             ema_speed_bps: AtomicU64::new(0),
+            rate_smoother: Mutex::new(SegmentRateSmoother::default()),
             retries: AtomicU32::new(0),
             assigned: AtomicBool::new(false),
             started_at_ms: AtomicU64::new(0),
@@ -223,6 +397,7 @@ pub struct ManagedTask {
     pub task_limiter: Arc<TokenBucketLimiter>,
     pub window_bytes: AtomicU64,
     pub ema_speed_bps: AtomicU64,
+    pub rate_smoother: Mutex<RateSmoother>,
     pub speed_history: Mutex<VecDeque<u64>>,
     pub logs: Mutex<VecDeque<WorkerLogEntry>>,
     pub log_seq: AtomicU64,
@@ -273,6 +448,7 @@ impl ManagedTask {
             task_limiter: TokenBucketLimiter::new(speed_limit),
             window_bytes: AtomicU64::new(0),
             ema_speed_bps: AtomicU64::new(0),
+            rate_smoother: Mutex::new(RateSmoother::default()),
             speed_history: Mutex::new(hist),
             logs: Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)),
             log_seq: AtomicU64::new(1),
@@ -306,6 +482,10 @@ impl ManagedTask {
     }
 
     pub fn tick_telemetry(&self, dt_secs: f64) -> DownloadTask {
+        self.tick_telemetry_with_mode(dt_secs, SpeedSmoothingMode::Balanced)
+    }
+
+    pub fn tick_telemetry_with_mode(&self, dt_secs: f64, mode: SpeedSmoothingMode) -> DownloadTask {
         let status = self.meta.read().status;
         let is_active = status == TaskStatus::Downloading;
 
@@ -316,19 +496,8 @@ impl ManagedTask {
             let segs = self.segments.lock();
             for s in segs.iter() {
                 let delta = s.window_bytes.swap(0, Ordering::Relaxed);
-                let inst_bps = if dt_secs > 0.0 {
-                    (delta as f64 / dt_secs) as u64
-                } else {
-                    0
-                };
-                let prev = s.ema_speed_bps.load(Ordering::Relaxed);
-                let next_bps = if !is_active || !s.assigned.load(Ordering::Relaxed) {
-                    0
-                } else if prev == 0 {
-                    inst_bps
-                } else {
-                    ((prev as f64 * 0.65) + (inst_bps as f64 * 0.35)) as u64
-                };
+                let seg_active = is_active && s.assigned.load(Ordering::Acquire);
+                let next_bps = s.rate_smoother.lock().push(dt_secs, delta, seg_active);
                 s.ema_speed_bps.store(next_bps, Ordering::Relaxed);
 
                 let snap = s.snapshot();
@@ -339,19 +508,10 @@ impl ManagedTask {
         seg_snapshots.sort_by_key(|s| s.start_offset);
 
         let task_delta = self.window_bytes.swap(0, Ordering::Relaxed);
-        let inst_task_bps = if dt_secs > 0.0 {
-            (task_delta as f64 / dt_secs) as u64
-        } else {
-            0
-        };
-        let prev_task_bps = self.ema_speed_bps.load(Ordering::Relaxed);
-        let smoothed_bps = if !is_active {
-            0
-        } else if prev_task_bps == 0 {
-            inst_task_bps
-        } else {
-            ((prev_task_bps as f64 * 0.7) + (inst_task_bps as f64 * 0.3)) as u64
-        };
+        let (smoothed_bps, eta_bps) = self
+            .rate_smoother
+            .lock()
+            .push(dt_secs, task_delta, mode, is_active);
         self.ema_speed_bps.store(smoothed_bps, Ordering::Relaxed);
 
         let mut meta = self.meta.write();
@@ -366,8 +526,9 @@ impl ManagedTask {
         meta.speed_limit_bps = self.task_limiter.rate_bps();
         meta.dynamic_splits_count = self.dynamic_splits.load(Ordering::Relaxed);
         meta.anti_ban_triggered = self.anti_ban_triggered.load(Ordering::Relaxed);
-        meta.eta_seconds = if is_active && smoothed_bps > 0 && meta.total_bytes > meta.downloaded_bytes {
-            Some((meta.total_bytes - meta.downloaded_bytes) / smoothed_bps)
+        let effective_eta_bps = if eta_bps > 0 { eta_bps } else { smoothed_bps };
+        meta.eta_seconds = if is_active && effective_eta_bps > 0 && meta.total_bytes > meta.downloaded_bytes {
+            Some((meta.total_bytes - meta.downloaded_bytes) / effective_eta_bps)
         } else {
             None
         };

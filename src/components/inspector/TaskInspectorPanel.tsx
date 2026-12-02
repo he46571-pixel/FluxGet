@@ -153,7 +153,7 @@ export const TaskInspectorPanel: React.FC = () => {
             </span>
             {isRunning && (
               <span className="badge badge-accent num-tabular">
-                <Zap size={11} /> {formatSpeed(task.speedBps)} · 剩餘 {formatEta(task.etaSeconds)}
+                <Zap size={11} /> ↓ {formatSpeed(task.speedBps)} · 剩餘 {formatEta(task.etaSeconds)}
               </span>
             )}
           </div>
@@ -309,19 +309,19 @@ export const TaskInspectorPanel: React.FC = () => {
               />
               <div className="legend-row">
                 <span>
-                  <i className="legend-swatch" style={{ background: '#10b981' }} />
+                  <i className="legend-swatch" style={{ background: 'var(--status-success)' }} />
                   已落盤區塊
                 </span>
                 <span>
-                  <i className="legend-swatch" style={{ background: '#38bdf8' }} />
+                  <i className="legend-swatch" style={{ background: 'var(--kinetic-beam-to)' }} />
                   高速寫入游標
                 </span>
                 <span>
-                  <i className="legend-swatch" style={{ background: '#22d3ee' }} />
+                  <i className="legend-swatch" style={{ background: 'var(--status-bt)' }} />
                   Work-Stealing 動態支援
                 </span>
                 <span>
-                  <i className="legend-swatch" style={{ background: '#f59e0b' }} />
+                  <i className="legend-swatch" style={{ background: 'var(--status-warning)' }} />
                   退避重試中
                 </span>
                 <span style={{ marginLeft: 'auto' }} className="mono">

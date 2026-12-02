@@ -522,6 +522,29 @@ pub async fn open_dropzone_window(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_cloud_explorer_window(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("cloud-explorer") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(
+        &app,
+        "cloud-explorer",
+        WebviewUrl::App("index.html?window=cloud-explorer".into()),
+    )
+    .title("FluxGet 統一雲端與儲存空間總管")
+    .inner_size(1200.0, 780.0)
+    .min_inner_size(860.0, 560.0)
+    .resizable(true)
+    .center()
+    .build()
+    .map_err(|e| format!("無法建立獨立雲端總管視窗: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn focus_main_window(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();

@@ -318,6 +318,10 @@ export interface RcloneDriveStatus {
   sharedProfileId: string;
 }
 
+export type AppTheme = 'dark' | 'light' | 'latte' | 'mocha';
+export type SpeedSmoothingMode = 'fast' | 'balanced' | 'smooth';
+export type MotionIntensity = 'full' | 'balanced' | 'reduced';
+
 export interface EngineSettings {
   defaultSaveDir: string;
   defaultMaxConnections: number;
@@ -329,7 +333,7 @@ export interface EngineSettings {
   gradualRampUp: boolean;
   clipboardMonitor: boolean;
   viewMode: 'basic' | 'pro';
-  theme: 'dark' | 'light';
+  theme: AppTheme;
   autoExtract?: boolean;
   autoExtractDeleteArchive?: boolean;
   webhookUrl?: string;
@@ -369,6 +373,7 @@ export interface EngineSettings {
   dohProvider?: DohProvider;
   dohCustomUrl?: string;
   preferHttp3?: boolean;
+  speedSmoothingMode?: SpeedSmoothingMode;
 }
 
 export interface FileHashesResult {
@@ -402,6 +407,8 @@ export interface TelemetrySnapshot {
   tasks: DownloadTask[];
   inspectedDetail: TaskDetailSnapshot | null;
   fullscreenQuietActive?: boolean;
+  activeSegmentSpeeds?: number[];
+  globalSpeedHistory?: number[];
 }
 
 export interface GrabbedLinkItem {

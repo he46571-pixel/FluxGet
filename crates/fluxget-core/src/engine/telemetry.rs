@@ -1,6 +1,6 @@
 use super::DownloadEngine;
 use crate::coordinator::{now_ms, ManagedTask};
-use crate::models::{TaskDetailSnapshot, TaskStatus, TelemetrySnapshot};
+use crate::models::{SegmentState, TaskDetailSnapshot, TaskStatus, TelemetrySnapshot};
 use crate::platform::WakeLockGuard;
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
@@ -147,13 +147,15 @@ impl DownloadEngine {
 
     pub fn collect_telemetry(&self, dt_secs: f64, record_1s_chart: bool) -> TelemetrySnapshot {
         let list: Vec<Arc<ManagedTask>> = self.tasks.read().clone();
+        let smoothing_mode = self.deps.settings.read().speed_smoothing_mode;
         let mut global_speed = 0u64;
         let mut active_tasks = 0usize;
         let mut active_workers = 0usize;
         let mut snapshots = Vec::with_capacity(list.len());
+        let mut seg_speeds: Vec<u64> = Vec::with_capacity(32);
 
         for t in &list {
-            let mut snap = t.tick_telemetry(dt_secs);
+            let mut snap = t.tick_telemetry_with_mode(dt_secs, smoothing_mode);
             if record_1s_chart {
                 t.record_1s_history();
             }
@@ -164,12 +166,43 @@ impl DownloadEngine {
                 active_tasks += 1;
                 global_speed += snap.speed_bps;
                 active_workers += snap.active_connections as usize;
+
+                let before_len = seg_speeds.len();
+                for seg in &snap.segments {
+                    if matches!(
+                        seg.state,
+                        SegmentState::Downloading
+                            | SegmentState::Stealing
+                            | SegmentState::Connecting
+                    ) {
+                        seg_speeds.push(seg.speed_bps);
+                    }
+                }
+                if seg_speeds.len() == before_len && snap.speed_bps > 0 {
+                    seg_speeds.push(snap.speed_bps);
+                }
             }
             if snap.status == TaskStatus::Completed {
                 snap.segments = Vec::new();
             }
             snapshots.push(snap);
         }
+
+        seg_speeds.sort_unstable_by(|a, b| b.cmp(a));
+        seg_speeds.truncate(16);
+
+        let global_history = {
+            let mut hist = self.global_speed_history.lock();
+            if record_1s_chart && (active_tasks > 0 || hist.back().copied().unwrap_or(0) > 0) {
+                if hist.len() >= 60 {
+                    hist.pop_front();
+                }
+                hist.push_back(global_speed);
+            } else if active_tasks > 0 && hist.is_empty() {
+                hist.push_back(global_speed);
+            }
+            hist.iter().copied().collect::<Vec<u64>>()
+        };
 
         let inspected_id = self.inspected_task_id.read().clone();
         let inspected_detail = inspected_id.and_then(|id| {
@@ -188,6 +221,8 @@ impl DownloadEngine {
             tasks: snapshots,
             inspected_detail,
             fullscreen_quiet_active: self.fullscreen_quiet_active.load(Ordering::Acquire),
+            active_segment_speeds: seg_speeds,
+            global_speed_history: global_history,
         }
     }
 

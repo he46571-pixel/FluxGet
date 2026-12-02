@@ -489,7 +489,7 @@ impl DownloadEngine {
                 &self.deps.client,
                 &effective_token,
                 cid,
-                "🔔 FluxGet v0.8.0 Telegram Bot 連線測試成功！",
+                "🔔 FluxGet v1.0.0 Telegram Bot 連線測試成功！",
             )
             .await?;
         }

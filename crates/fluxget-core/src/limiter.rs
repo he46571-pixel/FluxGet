@@ -21,7 +21,7 @@ impl TokenBucketLimiter {
         Arc::new(Self {
             rate_bps: AtomicU64::new(rate_bps),
             state: Mutex::new(BucketState {
-                available_tokens: rate_bps as f64 * 0.1,
+                available_tokens: rate_bps as f64 * 0.08,
                 last_refill: Instant::now(),
             }),
         })
@@ -30,7 +30,7 @@ impl TokenBucketLimiter {
     pub fn set_rate_bps(&self, rate_bps: u64) {
         self.rate_bps.store(rate_bps, Ordering::Release);
         let mut st = self.state.lock();
-        st.available_tokens = (rate_bps as f64 * 0.1).min(st.available_tokens.max(16_384.0));
+        st.available_tokens = (rate_bps as f64 * 0.08).min(st.available_tokens.max(16_384.0));
         st.last_refill = Instant::now();
     }
 
@@ -53,7 +53,7 @@ impl TokenBucketLimiter {
                 let now = Instant::now();
                 let elapsed = now.duration_since(st.last_refill).as_secs_f64();
                 st.last_refill = now;
-                let max_burst = (rate as f64 * 0.25).max(bytes as f64).max(32_768.0);
+                let max_burst = (rate as f64 * 0.12).max(bytes as f64).max(16_384.0);
                 st.available_tokens = (st.available_tokens + elapsed * rate as f64).min(max_burst);
 
                 let needed = bytes as f64;
@@ -63,7 +63,7 @@ impl TokenBucketLimiter {
                 } else {
                     let deficit = needed - st.available_tokens;
                     st.available_tokens = 0.0;
-                    let secs = (deficit / rate as f64).clamp(0.005, 0.25);
+                    let secs = (deficit / rate as f64).clamp(0.002, 0.050);
                     Some(Duration::from_secs_f64(secs))
                 }
             };

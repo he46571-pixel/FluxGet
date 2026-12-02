@@ -562,6 +562,15 @@ fn default_throttle_pct() -> u8 {
     20
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeedSmoothingMode {
+    Fast,
+    #[default]
+    Balanced,
+    Smooth,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineSettings {
@@ -654,6 +663,8 @@ pub struct EngineSettings {
     pub doh_custom_url: String,
     #[serde(default)]
     pub prefer_http3: bool,
+    #[serde(default)]
+    pub speed_smoothing_mode: SpeedSmoothingMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -795,6 +806,10 @@ pub struct TelemetrySnapshot {
     pub inspected_detail: Option<TaskDetailSnapshot>,
     #[serde(default)]
     pub fullscreen_quiet_active: bool,
+    #[serde(default)]
+    pub active_segment_speeds: Vec<u64>,
+    #[serde(default)]
+    pub global_speed_history: Vec<u64>,
 }
 
 /// Persistent upload record covering both manual cloud uploads and post-download auto-backups.

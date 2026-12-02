@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="zh-TW" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FluxGet - 新增下載任務 (冰川銀模式)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Text"', '"SF Pro Display"', '"Noto Sans TC"', 'sans-serif'],
+            mono: ['"SF Mono"', '"JetBrains Mono"', 'ui-monospace', 'monospace']
+          },
+          colors: {
+            surface: {
+              canvas: '#f4f5f8',
+              card: 'rgba(255, 255, 255, 0.85)',
+              dim: '#ebeef2',
+              hover: 'rgba(255, 255, 255, 0.95)',
+              border: 'rgba(215, 220, 228, 0.7)'
+            },
+            accent: {
+              blue: '#0071e3',
+              blueHover: '#0077ed',
+              cyan: '#0284c7',
+              emerald: '#28cd41',
+              amber: '#ff9500',
+              purple: '#af52de'
+            }
+          },
+          boxShadow: {
+            'glass-subtle': '0 4px 20px -2px rgba(0, 0, 0, 0.05), 0 0 1px 1px rgba(0, 0, 0, 0.04)',
+            'glass-sheet': '0 25px 60px -15px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.9) inset, 0 1px 3px rgba(0, 0, 0, 0.08)'
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      -webkit-font-smoothing: antialiased;
+    }
+    .frosted-glass {
+      backdrop-filter: blur(28px) saturate(180%);
+      -webkit-backdrop-filter: blur(28px) saturate(180%);
+    }
+    .custom-scrollbar::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+      background: rgba(160, 174, 192, 0.4);
+      border-radius: 9999px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+      background: rgba(160, 174, 192, 0.7);
+    }
+  </style>
+</head>
+<body class="h-full bg-[#f4f5f8] text-[#1d1d1f] font-sans overflow-hidden select-none">
+
+  <!-- Desktop App Container (1280x820 layout aesthetic) -->
+  <div class="relative w-full h-screen flex flex-col overflow-hidden bg-gradient-to-br from-[#f2f4f7] via-[#f7f8fa] to-[#eef1f6]">
+
+    <!-- 1. Top Unified macOS Navigation & Control Toolbar (56px) -->
+    <header class="h-14 border-b border-[#e1e4ea] bg-white/70 frosted-glass flex items-center justify-between px-4 z-20 shrink-0">
+      
+      <!-- Left: macOS Traffic Lights & Brand -->
+      <div class="flex items-center space-x-4 w-60">
+        <div class="flex items-center space-x-2">
+          <div class="w-3 h-3 rounded-full bg-[#ff5f57] border border-[#e0443e]/40 shadow-sm cursor-pointer"></div>
+          <div class="w-3 h-3 rounded-full bg-[#febc2e] border border-[#d89e24]/40 shadow-sm cursor-pointer"></div>
+          <div class="w-3 h-3 rounded-full bg-[#28c840] border border-[#1aab29]/40 shadow-sm cursor-pointer"></div>
+        </div>
+        <div class="flex items-center space-x-2 pl-2">
+          <svg class="w-4 h-4 text-[#0071e3]" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2L3 9l9 7 9-7-9-7zm0 18.5l-9-7 1.5-1.2 7.5 5.8 7.5-5.8 1.5 1.2-9 7z"/>
+          </svg>
+          <span class="font-bold tracking-tight text-[13.5px] text-[#1d1d1f]">FluxGet</span>
+          <span class="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-[#e8ecf2] text-[#555a64]">v0.8.5</span>
+        </div>
+      </div>
+
+      <!-- Center: Action Buttons & Spotlight Command Search -->
+      <div class="flex items-center space-x-3 flex-1 max-w-2xl justify-center">
+        <!-- New Task CTA Button -->
+        <button class="flex items-center space-x-1.5 px-3.5 py-1.5 bg-[#0071e3] hover:bg-[#0077ed] active:scale-[0.98] transition text-white rounded-full text-xs font-medium shadow-sm">
+          <svg class="w-3.5 h-3.5 stroke-[2.5]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"></path>
+          </svg>
+          <span>新增下載</span>
+        </button>
+
+        <button class="flex items-center space-x-1.5 px-3 py-1.5 bg-white/80 hover:bg-white text-[#33373e] border border-[#d2d6df] rounded-full text-xs font-medium transition shadow-xs">
+          <svg class="w-3.5 h-3.5 text-[#0071e3]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+          </svg>
+          <span>影音下載</span>
+        </button>
+
+        <!-- Spotlight Search Bar -->
+        <div class="relative w-80">
+          <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-[#868d9d]">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+            </svg>
+          </div>
+          <input type="text" readonly placeholder="搜尋檔名、網域或語法... ⌘K" 
+                 class="w-full bg-[#eef1f6]/90 border border-[#d9dde5] pl-9 pr-9 py-1.5 text-xs text-[#2b2f38] placeholder-[#8c94a2] rounded-full focus:outline-none cursor-default font-normal">
+          <div class="absolute inset-y-0 right-0 pr-2.5 flex items-center pointer-events-none">
+            <span class="text-[10px] font-mono font-semibold bg-[#dfe3eb] text-[#6b7280] px-1.5 py-0.5 rounded">⌘K</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Real-time Telemetry, View Switcher & Settings Icons -->
+      <div class="flex items-center space-x-3 w-80 justify-end">
+        <!-- Live Speed Pill -->
+        <div class="flex items-center space-x-2 bg-[#e8f3ff] border border-[#cbe2fd] text-[#0066cc] px-2.5 py-1 rounded-full text-xs font-mono font-medium shadow-xs">
+          <div class="flex items-center space-x-1">
+            <span class="text-[11px]">↓</span>
+            <span class="font-bold">68.4</span>
+            <span class="text-[10px] text-[#4d93db]">MB/s</span>
+          </div>
+          <span class="text-[#b2d5fc]">|</span>
+          <div class="flex items-center space-x-1 text-[#5b6475]">
+            <span class="text-[11px]">↑</span>
+            <span>1.8</span>
+            <span class="text-[10px]">MB/s</span>
+          </div>
+        </div>
+
+        <!-- Segmented View Mode (Card vs Table) -->
+        <div class="flex items-center p-0.5 bg-[#e4e7ed] rounded-lg border border-[#d3d8e2]">
+          <button class="px-2 py-1 rounded-md text-[11px] font-medium text-[#646c79] hover:text-[#1d1d1f] transition">卡片</button>
+          <button class="px-2 py-1 rounded-md text-[11px] font-semibold text-[#0071e3] bg-white shadow-xs">表格</button>
+        </div>
+
+        <!-- 4 Minimal Action Icons -->
+        <div class="flex items-center space-x-1 pl-1 border-l border-[#d8dde6]">
+          <button class="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/5 text-[#5e6674] transition" title="全域速限調節">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+          </button>
+          <button class="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/5 text-[#5e6674] transition" title="防封鎖安全保護">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+          </button>
+          <button class="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/5 text-[#5e6674] transition" title="Aria2 / Rust 核心狀態">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+          </button>
+          <button class="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/5 text-[#5e6674] transition" title="使用者設定">
+            <div class="w-5 h-5 rounded-full bg-[#0071e3]/10 text-[#0071e3] flex items-center justify-center font-bold text-[10px]">FG</div>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace Layout -->
+    <div class="flex flex-1 overflow-hidden relative">
+
+      <!-- 2. Left Translucent Floating Inset Sidebar (240px) -->
+      <aside class="w-60 bg-white/60 frosted-glass border-r border-[#e1e4ea] flex flex-col justify-between shrink-0 p-3 select-none">
+        <div class="space-y-4 overflow-y-auto custom-scrollbar pr-1">
+          
+          <!-- Engine Tag & Quick Connect -->
+          <div class="px-2 py-1.5 bg-[#f0f3f8]/80 rounded-xl border border-[#dfe3eb] flex items-center justify-between">
+            <div class="flex items-center space-x-2">
+              <span class="w-2 h-2 rounded-full bg-[#28cd41] ring-2 ring-[#28cd41]/20 animate-pulse"></span>
+              <span class="text-[11px] font-medium text-[#2d3139]">Rust 核心連線中</span>
+            </div>
+            <span class="text-[9.5px] font-mono px-1 bg-white rounded border border-[#d6dae2] text-[#6b7280]">IPC: OK</span>
+          </div>
+
+          <!-- Queue Status Section -->
+          <div>
+            <div class="text-[10px] font-semibold text-[#868d9d] uppercase tracking-wider px-2 mb-1.5">佇列狀態</div>
+            <nav class="space-y-0.5 text-xs">
+              <a href="#" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#0071e3] text-white font-medium shadow-xs">
+                <div class="flex items-center space-x-2.5">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
+                  <span>全部任務</span>
+                </div>
+                <span class="text-[11px] font-mono bg-white/20 px-1.5 py-0.5 rounded-full">4</span>
+              </a>
+
+              <a href="#" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[#3b404b] hover:bg-black/5 font-medium transition">
+                <div class="flex items-center space-x-2.5">
+                  <svg class="w-3.5 h-3.5 text-[#0071e3]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                  <span>下載與佇列中</span>
+                </div>
+                <span class="text-[11px] font-mono text-[#6c7482] bg-[#eef1f6] px-1.5 py-0.2 rounded-full">2</span>
+              </a>
+
+              <a href="#" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[#3b404b] hover:bg-black/5 font-medium transition">
+                <div class="flex items-center space-x-2.5">
+                  <svg class="w-3.5 h-3.5 text-[#ff9500]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                  <span>已暫停斷點</span>
+                </div>
+                <span class="text-[11px] font-mono text-[#6c7482] bg-[#eef1f6] px-1.5 py-0.2 rounded-full">1</span>
+              </a>
+
+              <a href="#" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[#3b404b] hover:bg-black/5 font-medium transition">
+                <div class="flex items-center space-x-2.5">
+                  <svg class="w-3.5 h-3.5 text-[#28cd41]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                  <span>已完成項目</span>
+                </div>
+                <span class="text-[11px] font-mono text-[#6c7482] bg-[#eef1f6] px-1.5 py-0.2 rounded-full">1</span>
+              </a>
+
+              <a href="#" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[#3b404b] hover:bg-black/5 font-medium transition">
+                <div class="flex items-center space-x-2.5">
+                  <svg class="w-3.5 h-3.5 text-[#ff3b30]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                  <span>異常需處理</span>
+                </div>
+                <span class="text-[11px] font-mono text-[#6c7482] bg-[#eef1f6] px-1.5 py-0.2 rounded-full">0</span>
+              </a>
+
+              <a href="#" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[#3b404b] hover:bg-black/5 font-medium transition">
+                <div class="flex items-center space-x-2.5">
+                  <svg class="w-3.5 h-3.5 text-[#af52de]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                  <span>上傳紀錄</span>
+                </div>
+                <span class="text-[11px] font-mono text-[#6c7482] bg-[#eef1f6] px-1.5 py-0.2 rounded-full">3</span>
+              </a>
+            </nav>
+          </div>
+
+          <!-- Categories Section -->
+          <div>
+            <div class="text-[10px] font-semibold text-[#868d9d] uppercase tracking-wider px-2 mb-1.5">自動分類</div>
+            <div class="space-y-0.5 text-xs text-[#444a56]">
+              <div class="flex items-center justify-between px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="flex items-center space-x-2"><span>📦</span><span>壓縮檔案</span></span>
+                <span class="text-[10px] font-mono text-[#8a919f]">1</span>
+              </div>
+              <div class="flex items-center justify-between px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="flex items-center space-x-2"><span>🎬</span><span>影音串流</span></span>
+                <span class="text-[10px] font-mono text-[#8a919f]">1</span>
+              </div>
+              <div class="flex items-center justify-between px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="flex items-center space-x-2"><span>💿</span><span>系統鏡像</span></span>
+                <span class="text-[10px] font-mono text-[#8a919f]">1</span>
+              </div>
+              <div class="flex items-center justify-between px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="flex items-center space-x-2"><span>🧠</span><span>模型權重</span></span>
+                <span class="text-[10px] font-mono text-[#8a919f]">1</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Integrated Tools & Cloud Section -->
+          <div>
+            <div class="text-[10px] font-semibold text-[#868d9d] uppercase tracking-wider px-2 mb-1.5">整合工具與雲端</div>
+            <div class="space-y-0.5 text-xs text-[#444a56]">
+              <div class="flex items-center justify-between px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <div class="flex items-center space-x-2">
+                  <span class="text-[#af52de]">🧲</span>
+                  <span>BT 磁力引擎</span>
+                </div>
+                <span class="text-[9.5px] bg-[#af52de]/10 text-[#af52de] px-1 rounded font-medium">DHT</span>
+              </div>
+              <div class="flex items-center space-x-2 px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="text-[#0071e3]">☁️</span>
+                <span>雲端總管</span>
+              </div>
+              <div class="flex items-center space-x-2 px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="text-[#34c759]">📡</span>
+                <span>雲端監看</span>
+              </div>
+              <div class="flex items-center space-x-2 px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="text-[#ff9500]">🤖</span>
+                <span>Model Hub</span>
+              </div>
+              <div class="flex items-center space-x-2 px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="text-[#5856d6]">🔌</span>
+                <span>遠端 / MCP</span>
+              </div>
+              <div class="flex items-center space-x-2 px-2.5 py-1 rounded-md hover:bg-black/5 cursor-pointer">
+                <span class="text-[#00c7be]">📊</span>
+                <span>頻寬統計</span>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Bottom Engine Health Widget -->
+        <div class="pt-2 border-t border-[#e2e6ee]">
+          <div class="p-2.5 bg-white/80 rounded-xl border border-[#d8dde6] shadow-2xs space-y-1.5">
+            <div class="flex items-center justify-between text-[11px]">
+              <div class="flex items-center space-x-1.5">
+                <span class="w-1.5 h-1.5 rounded-full bg-[#28cd41]"></span>
+                <span class="font-medium text-[#2b2f38]">Aria2 守護行程</span>
+              </div>
+              <span class="text-[10px] font-mono text-[#28cd41] bg-[#eefaf0] px-1 py-0.2 rounded">活躍中</span>
+            </div>
+            <div class="flex items-center justify-between text-[10px] text-[#6b7280] font-mono">
+              <span>執行續池: 64 條</span>
+              <span>127.0.0.1:6800</span>
+            </div>
+            <div class="w-full bg-[#ebedf2] h-1 rounded-full overflow-hidden">
+              <div class="bg-[#0071e3] h-full w-[50%] rounded-full"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 3. Background Main Pro Data Table View (Subtly Dimmed for Modal Hierarchy) -->
+      <main class="flex-1 flex flex-col min-w-0 bg-[#f7f8fb] overflow-hidden relative">
+        
+        <!-- Table Action Sub-bar -->
+        <div class="h-10 px-4 border-b border-[#e5e8ef] bg-white/50 flex items-center justify-between text-xs text-[#525866] shrink-0">
+          <div class="flex items-center space-x-3">
+            <div class="flex items-center space-x-2">
+              <input type="checkbox" checked class="w-3.5 h-3.5 rounded border-[#c7ccd6] text-[#0071e3] focus:ring-0">
+              <span class="font-medium text-[#2d323c]">全選 (4 個任務)</span>
+            </div>
+            <span class="text-[#d0d5dd]">|</span>
+            <div class="flex items-center space-x-1 text-[#666d7c]">
+              <button class="p-1 hover:bg-black/5 rounded text-[#2c3038]"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/></svg></button>
+              <button class="p-1 hover:bg-black/5 rounded text-[#2c3038]"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6"/></svg></button>
+              <button class="p-1 hover:bg-black/5 rounded text-[#ff3b30]"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>
+            </div>
+          </div>
+          <div class="flex items-center space-x-3 text-[11px]">
+            <span class="text-[#848c9c]">佇列策略: <span class="font-medium text-[#323640]">極速優先</span></span>
+            <span class="text-[#848c9c]">儲存卷: <span class="font-mono text-[#323640]">/Volumes/FastSSD (可用 480 GB)</span></span>
+          </div>
+        </div>
+
+        <!-- IDM-inspired Pro Data Table -->
+        <div class="flex-1 overflow-y-auto custom-scrollbar p-3">
+          <div class="bg-white rounded-xl border border-[#dde1e9] shadow-sm overflow-hidden">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr class="bg-[#f5f7fa] border-b border-[#e2e6ee] text-[#6d7584] font-medium text-[11px] select-none">
+                  <th class="py-2.5 px-3 w-8"></th>
+                  <th class="py-2.5 px-3">檔名與分類圖示</th>
+                  <th class="py-2.5 px-3 w-28">狀態膠囊</th>
+                  <th class="py-2.5 px-3 w-48">進度條與百分比</th>
+                  <th class="py-2.5 px-3 w-24 text-right">檔案大小</th>
+                  <th class="py-2.5 px-3 w-24 text-right">即時速度</th>
+                  <th class="py-2.5 px-3 w-20 text-right">剩餘時間</th>
+                  <th class="py-2.5 px-3 w-16 text-center">線程數</th>
+                  <th class="py-2.5 px-3 w-32">來源網域</th>
+                  <th class="py-2.5 px-3 w-20 text-center">快速操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#edf0f5] text-[12px]">
+                
+                <!-- Row 1: High speed ISO (Downloading) -->
+                <tr class="hover:bg-[#f8faff] transition">
+                  <td class="py-2.5 px-3"><input type="checkbox" checked class="w-3.5 h-3.5 rounded border-[#c7ccd6] text-[#0071e3]"></td>
+                  <td class="py-2.5 px-3">
+                    <div class="flex items-center space-x-2.5">
+                      <div class="w-7 h-7 rounded-lg bg-[#e8f1fc] text-[#0071e3] flex items-center justify-center shrink-0">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                      </div>
+                      <div class="min-w-0">
+                        <div class="font-medium text-[#1d1d1f] truncate">Ubuntu-24.04.2-desktop-amd64.iso</div>
+                        <div class="text-[10.5px] text-[#868d9d]">系統映像 · SHA256 校驗就緒</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#e8f3ff] text-[#0071e3] border border-[#c6e0fe]">
+                      <span class="w-1.5 h-1.5 rounded-full bg-[#0071e3] animate-ping"></span>
+                      <span>極速下載中</span>
+                    </span>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <div class="space-y-1">
+                      <div class="flex justify-between text-[11px] font-mono">
+                        <span class="text-[#0071e3] font-semibold">64.2%</span>
+                        <span class="text-[#717886]">3.82 / 5.95 GB</span>
+                      </div>
+                      <div class="w-full bg-[#eef1f6] h-1.5 rounded-full overflow-hidden">
+                        <div class="bg-[#0071e3] h-full rounded-full" style="width: 64.2%"></div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#323640]">5.95 GB</td>
+                  <td class="py-2.5 px-3 text-right font-mono font-semibold text-[#0071e3]">54.2 MB/s</td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#4b5260]">40秒</td>
+                  <td class="py-2.5 px-3 text-center font-mono">
+                    <span class="px-1.5 py-0.5 rounded bg-[#e8f1fc] text-[#0071e3] font-medium text-[11px]">32/32</span>
+                  </td>
+                  <td class="py-2.5 px-3 text-[#6c7482] truncate text-[11px] font-mono">releases.ubuntu.com</td>
+                  <td class="py-2.5 px-3 text-center">
+                    <div class="flex items-center justify-center space-x-1 text-[#646c7b]">
+                      <button class="p-1 hover:bg-black/5 rounded"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6"/></svg></button>
+                      <button class="p-1 hover:bg-black/5 rounded"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg></button>
+                    </div>
+                  </td>
+                </tr>
+
+                <!-- Row 2: 4K HDR Video (Downloading) -->
+                <tr class="hover:bg-[#f8faff] transition">
+                  <td class="py-2.5 px-3"><input type="checkbox" checked class="w-3.5 h-3.5 rounded border-[#c7ccd6] text-[#0071e3]"></td>
+                  <td class="py-2.5 px-3">
+                    <div class="flex items-center space-x-2.5">
+                      <div class="w-7 h-7 rounded-lg bg-[#f0e8fc] text-[#af52de] flex items-center justify-center shrink-0">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/></svg>
+                      </div>
+                      <div class="min-w-0">
+                        <div class="font-medium text-[#1d1d1f] truncate">WWDC26 Keynote 4K HDR.mp4</div>
+                        <div class="text-[10.5px] text-[#868d9d]">YouTube 解析 · 1080p 60fps + Opus 合併</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#f0e8fc] text-[#af52de] border border-[#e1d0f8]">
+                      <span>分段混流中</span>
+                    </span>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <div class="space-y-1">
+                      <div class="flex justify-between text-[11px] font-mono">
+                        <span class="text-[#af52de] font-semibold">46.6%</span>
+                        <span class="text-[#717886]">1.12 / 2.40 GB</span>
+                      </div>
+                      <div class="w-full bg-[#eef1f6] h-1.5 rounded-full overflow-hidden">
+                        <div class="bg-[#af52de] h-full rounded-full" style="width: 46.6%"></div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#323640]">2.40 GB</td>
+                  <td class="py-2.5 px-3 text-right font-mono font-semibold text-[#af52de]">14.2 MB/s</td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#4b5260]">1分32秒</td>
+                  <td class="py-2.5 px-3 text-center font-mono">
+                    <span class="px-1.5 py-0.5 rounded bg-[#f5effe] text-[#af52de] font-medium text-[11px]">16/16</span>
+                  </td>
+                  <td class="py-2.5 px-3 text-[#6c7482] truncate text-[11px] font-mono">youtube.com</td>
+                  <td class="py-2.5 px-3 text-center">
+                    <div class="flex items-center justify-center space-x-1 text-[#646c7b]">
+                      <button class="p-1 hover:bg-black/5 rounded"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6"/></svg></button>
+                      <button class="p-1 hover:bg-black/5 rounded"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg></button>
+                    </div>
+                  </td>
+                </tr>
+
+                <!-- Row 3: Completed Zip -->
+                <tr class="hover:bg-[#f8faff] transition">
+                  <td class="py-2.5 px-3"><input type="checkbox" checked class="w-3.5 h-3.5 rounded border-[#c7ccd6] text-[#0071e3]"></td>
+                  <td class="py-2.5 px-3">
+                    <div class="flex items-center space-x-2.5">
+                      <div class="w-7 h-7 rounded-lg bg-[#eaf8ed] text-[#28cd41] flex items-center justify-center shrink-0">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
+                      </div>
+                      <div class="min-w-0">
+                        <div class="font-medium text-[#1d1d1f] truncate">FluxGet-Build-Tools-v2.zip</div>
+                        <div class="text-[10.5px] text-[#28cd41] flex items-center space-x-1">
+                          <span>✓ Defender 安全檢驗合格</span>
+                          <span class="text-[#888f9d]">· 已自動備份雲端</span>
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#eaf8ed] text-[#28cd41] border border-[#c7ebd0]">
+                      <span>✓ 下載完成</span>
+                    </span>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <div class="space-y-1">
+                      <div class="flex justify-between text-[11px] font-mono">
+                        <span class="text-[#28cd41] font-semibold">100%</span>
+                        <span class="text-[#717886]">428 MB (耗時 18s)</span>
+                      </div>
+                      <div class="w-full bg-[#28cd41]/20 h-1.5 rounded-full overflow-hidden">
+                        <div class="bg-[#28cd41] h-full rounded-full w-full"></div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#323640]">428 MB</td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#8a919f]">—</td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#8a919f]">0秒</td>
+                  <td class="py-2.5 px-3 text-center font-mono">
+                    <span class="px-1.5 py-0.5 rounded bg-[#f0f3f8] text-[#636c7a] font-medium text-[11px]">8/8</span>
+                  </td>
+                  <td class="py-2.5 px-3 text-[#6c7482] truncate text-[11px] font-mono">github.com</td>
+                  <td class="py-2.5 px-3 text-center">
+                    <button class="px-2 py-0.5 bg-[#f0f3f8] hover:bg-[#e4e8f1] rounded text-[11px] font-medium text-[#0071e3]">開啟</button>
+                  </td>
+                </tr>
+
+                <!-- Row 4: Paused Torrent -->
+                <tr class="hover:bg-[#f8faff] transition">
+                  <td class="py-2.5 px-3"><input type="checkbox" checked class="w-3.5 h-3.5 rounded border-[#c7ccd6] text-[#0071e3]"></td>
+                  <td class="py-2.5 px-3">
+                    <div class="flex items-center space-x-2.5">
+                      <div class="w-7 h-7 rounded-lg bg-[#fff4e5] text-[#ff9500] flex items-center justify-center shrink-0">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                      </div>
+                      <div class="min-w-0">
+                        <div class="font-medium text-[#1d1d1f] truncate">Llama-3.3-70B-Q4_K_M.gguf</div>
+                        <div class="text-[10.5px] text-[#868d9d]">BT 磁力 · 82 個連線節點 (Seeds: 24)</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#fff4e5] text-[#ff9500] border border-[#fde1be]">
+                      <span>手動暫停 (保留斷點)</span>
+                    </span>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <div class="space-y-1">
+                      <div class="flex justify-between text-[11px] font-mono">
+                        <span class="text-[#ff9500] font-semibold">29.1%</span>
+                        <span class="text-[#717886]">12.4 / 42.5 GB</span>
+                      </div>
+                      <div class="w-full bg-[#eef1f6] h-1.5 rounded-full overflow-hidden">
+                        <div class="bg-[#ff9500] h-full rounded-full" style="width: 29.1%"></div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#323640]">42.5 GB</td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#8a919f]">0 KB/s</td>
+                  <td class="py-2.5 px-3 text-right font-mono text-[#8a919f]">暫停中</td>
+                  <td class="py-2.5 px-3 text-center font-mono">
+                    <span class="px-1.5 py-0.5 rounded bg-[#f0f3f8] text-[#636c7a] font-medium text-[11px]">0/64</span>
+                  </td>
+                  <td class="py-2.5 px-3 text-[#6c7482] truncate text-[11px] font-mono">huggingface.co</td>
+                  <td class="py-2.5 px-3 text-center">
+                    <button class="p-1 hover:bg-black/5 rounded text-[#0071e3]"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/></svg></button>
+                  </td>
+                </tr>
+
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+
+    </div>
+
+    <!-- 4. CENTERED FROSTED GLASS SHEET MODAL ("新增下載任務") -->
+    <!-- Dim Backdrop overlay -->
+    <div class="fixed inset-0 bg-slate-900/20 backdrop-blur-[7px] z-50 flex items-center justify-center p-4 transition-all">
+      
+      <!-- Frosted Glass Modal Card (640px max-width) -->
+      <div class="relative w-full max-w-[620px] bg-white/85 frosted-glass rounded-2xl shadow-glass-sheet border border-white/90 overflow-hidden flex flex-col transition-transform animate-in fade-in zoom-in-95 duration-200">
+        
+        <!-- Specular Highlight Top Hairline -->
+        <div class="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-white to-transparent"></div>
+
+        <!-- Modal Header -->
+        <div class="px-6 pt-5 pb-4 flex items-center justify-between border-b border-[#e5e9f0]/70">
+          <div class="flex items-center space-x-3">
+            <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#0071e3] to-[#409cff] text-white flex items-center justify-center shadow-sm">
+              <svg class="w-5 h-5 stroke-[2.2]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m0 0l6-6m-6 6l-6-6M4.5 19.5h15"></path>
+              </svg>
+            </div>
+            <div>
+              <h2 class="text-[16px] font-semibold text-[#1d1d1f] tracking-tight">新增下載任務</h2>
+              <p class="text-xs text-[#6e7687]">智能自動解析協議、伺服器支援度與多線程分段</p>
+            </div>
+          </div>
+          <!-- Close Button -->
+          <button class="w-7 h-7 rounded-full bg-black/5 hover:bg-black/10 active:scale-95 text-[#6c7482] hover:text-[#1d1d1f] flex items-center justify-center transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <!-- Segmented Tab Switcher (macOS Pill style) -->
+        <div class="px-6 pt-3.5 pb-1">
+          <div class="p-1 bg-[#eaedf3]/90 rounded-xl flex items-center text-xs font-medium text-[#5c6474] border border-[#dce0e8]">
+            <button class="flex-1 py-1.5 rounded-lg bg-white text-[#0071e3] font-semibold shadow-xs transition text-center flex items-center justify-center space-x-1.5">
+              <span>⚡</span>
+              <span>一般直連</span>
+            </button>
+            <button class="flex-1 py-1.5 rounded-lg hover:text-[#1d1d1f] transition text-center flex items-center justify-center space-x-1.5">
+              <span>🎬</span>
+              <span>影音串流</span>
+            </button>
+            <button class="flex-1 py-1.5 rounded-lg hover:text-[#1d1d1f] transition text-center flex items-center justify-center space-x-1.5">
+              <span>📋</span>
+              <span>批次匯入</span>
+            </button>
+            <button class="flex-1 py-1.5 rounded-lg hover:text-[#1d1d1f] transition text-center flex items-center justify-center space-x-1.5">
+              <span>🌐</span>
+              <span>全站嗅探</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Structured Form Body with Generous Spacing -->
+        <div class="px-6 py-4 space-y-4 text-xs">
+          
+          <!-- Field 1: Download URL with Auto-detected Badge -->
+          <div class="space-y-1.5">
+            <div class="flex justify-between items-center">
+              <label class="font-medium text-[#2d323c]">下載網址 (URL / Magnet / HTTPs)</label>
+              <button class="text-[11px] text-[#0071e3] hover:underline font-medium">從剪貼簿貼上</button>
+            </div>
+            <div class="relative">
+              <input type="text" 
+                     value="https://releases.ubuntu.com/noble/ubuntu-24.04.2-desktop-amd64.iso" 
+                     class="w-full bg-white/95 border border-[#ced4df] focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15 rounded-xl px-3.5 py-2.5 text-xs text-[#1d1d1f] font-mono outline-none shadow-2xs transition">
+            </div>
+            <!-- Auto-detected source detection tag -->
+            <div class="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-[#eaf5ff] border border-[#cbe4fe] text-[#0066cc]">
+              <span class="w-2 h-2 rounded-full bg-[#0071e3] animate-pulse"></span>
+              <span class="text-[11px] font-medium">偵測到：直連高速伺服器 · 支援 32 線程斷點續傳 · 伺服器回傳 5.95 GB</span>
+            </div>
+          </div>
+
+          <!-- Field 2: Custom Filename & Save Directory (2-row / 2-field) -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="space-y-1.5">
+              <label class="font-medium text-[#2d323c]">自訂儲存檔名</label>
+              <input type="text" 
+                     value="ubuntu-24.04.2-desktop-amd64.iso" 
+                     class="w-full bg-white/95 border border-[#ced4df] focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3] rounded-xl px-3 py-2 text-xs text-[#1d1d1f] outline-none">
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="font-medium text-[#2d323c]">儲存資料夾路徑</label>
+              <div class="flex space-x-1.5">
+                <input type="text" 
+                       value="~/Downloads/FluxGet/" 
+                       readonly
+                       class="flex-1 bg-[#f3f5f9] border border-[#ced4df] rounded-xl px-3 py-2 text-xs text-[#525866] font-mono outline-none cursor-default">
+                <button class="px-3 py-2 bg-white hover:bg-[#f7f8fa] active:scale-95 border border-[#ced4df] rounded-xl text-xs font-medium text-[#2e333e] shrink-0 shadow-2xs transition">
+                  選擇資料夾
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Field 3: Dual-Column Tuning Row (Threads & Speed Limit) -->
+          <div class="grid grid-cols-2 gap-3.5 p-3 bg-[#f6f8fb] rounded-xl border border-[#dfe3ec]">
+            
+            <!-- Connection Threads Slider -->
+            <div class="space-y-1.5">
+              <div class="flex justify-between items-center">
+                <span class="font-medium text-[#2d323c]">並發連線線程</span>
+                <span class="font-mono font-bold text-[#0071e3] text-xs bg-[#e1effe] px-2 py-0.5 rounded-md">16 線程</span>
+              </div>
+              <input type="range" min="1" max="64" value="16" 
+                     class="w-full h-1.5 bg-[#dbe1ec] rounded-lg appearance-none cursor-pointer accent-[#0071e3]">
+              <div class="flex justify-between text-[10px] text-[#868e9d] font-mono">
+                <span>單線程 (1)</span>
+                <span>推薦 (16)</span>
+                <span>極限 (64)</span>
+              </div>
+            </div>
+
+            <!-- Speed Limit Dropdown -->
+            <div class="space-y-1.5">
+              <div class="flex justify-between items-center">
+                <span class="font-medium text-[#2d323c]">單任務速限模式</span>
+                <span class="text-[10.5px] text-[#28cd41] font-medium">⚡ 最佳吞吐</span>
+              </div>
+              <div class="relative">
+                <select class="w-full bg-white border border-[#ced4df] focus:border-[#0071e3] rounded-xl px-3 py-1.5 text-xs text-[#1d1d1f] font-medium outline-none appearance-none cursor-pointer shadow-2xs pr-8">
+                  <option selected>全速不限 (Default Uncapped)</option>
+                  <option>限制 50 MB/s (防爆頻寬)</option>
+                  <option>限制 20 MB/s (背景悄悄下載)</option>
+                  <option>自訂最高傳輸速率...</option>
+                </select>
+                <div class="absolute inset-y-0 right-0 flex items-center px-2.5 pointer-events-none text-[#717887]">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Field 4: Clean Option Strip (Cloud upload toggle & Proxy/Mirror pill) -->
+          <div class="flex items-center justify-between pt-1">
+            <label class="flex items-center space-x-2.5 cursor-pointer select-none">
+              <input type="checkbox" checked class="w-4 h-4 rounded border-[#ced4df] text-[#0071e3] focus:ring-0">
+              <span class="text-xs text-[#333842] font-medium">完成後自動上傳雲端 <span class="text-[#7c8494] font-normal">(Google Drive / WebDAV)</span></span>
+            </label>
+
+            <button class="flex items-center space-x-1.5 px-3 py-1.5 bg-[#eaedf3] hover:bg-[#e1e5ee] text-[#3e4451] rounded-full text-[11px] font-medium transition">
+              <svg class="w-3.5 h-3.5 text-[#6c7482]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
+              <span>套用代理 / 備援鏡像</span>
+            </button>
+          </div>
+
+        </div>
+
+        <!-- Modal Footer -->
+        <div class="px-6 py-4 bg-[#f8f9fb]/90 border-t border-[#e5e9f0] flex items-center justify-between">
+          <!-- Left Action: Preview Archive -->
+          <button class="text-xs text-[#525968] hover:text-[#0071e3] font-medium flex items-center space-x-1 transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+            <span>預覽壓縮檔內容</span>
+          </button>
+
+          <!-- Right Actions: Cancel & Primary CTA -->
+          <div class="flex items-center space-x-2.5">
+            <button class="px-4 py-2 rounded-xl text-xs font-medium text-[#484e5b] hover:bg-black/5 active:scale-95 transition">
+              取消
+            </button>
+            <button class="px-5 py-2 rounded-xl text-xs font-semibold text-white bg-[#0071e3] hover:bg-[#0077ed] active:scale-[0.98] shadow-sm shadow-[#0071e3]/20 flex items-center space-x-1.5 transition">
+              <svg class="w-3.5 h-3.5 stroke-[2.5]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+              <span>開始極速下載</span>
+            </button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+  </div>
+
+</body>
+</html>

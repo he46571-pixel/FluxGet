@@ -47,7 +47,7 @@ use crate::storage::Storage;
 use crate::torrent::{BtManager, BtSettings};
 use anyhow::{Context, Result};
 use parking_lot::{Mutex, RwLock};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -64,6 +64,7 @@ pub struct DownloadEngine {
     pub(super) bt: Arc<BtManager>,
     pub(super) rclone: Arc<RcloneManager>,
     pub(super) tasks: RwLock<Vec<Arc<ManagedTask>>>,
+    pub(super) global_speed_history: Mutex<VecDeque<u64>>,
     pub(super) telemetry_tx: broadcast::Sender<TelemetrySnapshot>,
     pub(super) media_intercept_tx: broadcast::Sender<MediaInterceptPayload>,
     pub(super) pending_media_intercept: Mutex<Option<MediaInterceptPayload>>,
@@ -137,6 +138,7 @@ impl DownloadEngine {
             bt,
             rclone,
             tasks: RwLock::new(managed_list),
+            global_speed_history: Mutex::new(VecDeque::with_capacity(64)),
             telemetry_tx,
             media_intercept_tx,
             pending_media_intercept: Mutex::new(None),

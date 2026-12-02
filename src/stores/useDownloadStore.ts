@@ -7,6 +7,7 @@ import type {
   AddTaskRequest,
   AiProviderConfig,
   AiSuggestedFix,
+  AppTheme,
   Category,
   CloudTransferProgress,
   CloudTransferRequest,
@@ -16,6 +17,7 @@ import type {
   MediaInterceptPayload,
   MediaTaskRequest,
   MediaToolsStatus,
+  MotionIntensity,
   PlatformInfo,
   SiteProfile,
   TaskDetailSnapshot,
@@ -26,12 +28,20 @@ import type {
   UploadRecord,
   WebDavUploadProgress,
 } from '../ipc/types';
+import { isValidAppTheme, THEME_CYCLE_ORDER } from '../data/kineticConfig';
 
 export type StatusFilter = 'all' | 'active' | 'paused' | 'completed' | 'error' | 'uploads';
 export type InspectorMode = 'drawer' | 'floating';
 export type AddModalTab = 'direct' | 'media' | 'batch' | 'grabber';
 export type PostCompleteAction = 'none' | 'shutdown' | 'sleep';
 export type UiStyle = 'apple' | 'fluent';
+export type CloudExplorerTab = 'browse' | 'upload' | 'transfer' | 'accounts';
+
+export interface CloudExplorerPreset {
+  targetKind?: 'gdrive' | 'webdav' | 'smb' | 'local';
+  profileId?: string;
+  tab?: CloudExplorerTab;
+}
 
 export interface ContextMenuState {
   taskId: string;
@@ -85,9 +95,13 @@ interface DownloadStoreState {
 
   // UI Navigation & Dual-Mode State
   viewMode: 'basic' | 'pro';
-  theme: 'dark' | 'light';
+  theme: AppTheme;
   uiStyle: UiStyle;
+  motionIntensity: MotionIntensity;
+  telemetryRibbonCollapsed: boolean;
   telemetryIntervalMs: number;
+  globalSpeedHistory: number[];
+  activeSegmentSpeeds: number[];
   statusFilter: StatusFilter;
   categoryFilter: Category | 'all';
   searchQuery: string;
@@ -115,6 +129,7 @@ interface DownloadStoreState {
   webdavOpen: boolean;
   webdavPresetProfileId: string;
   cloudExplorerOpen: boolean;
+  cloudExplorerPreset: CloudExplorerPreset | null;
   cloudSafetyOpen: boolean;
   statsModalOpen: boolean;
   btModalOpen: boolean;
@@ -135,9 +150,13 @@ interface DownloadStoreState {
   // Actions
   initialize: () => () => void;
   setViewMode: (mode: 'basic' | 'pro') => void;
+  setTheme: (theme: AppTheme) => void;
   toggleTheme: () => void;
   setUiStyle: (style: UiStyle) => void;
   toggleUiStyle: () => void;
+  setMotionIntensity: (intensity: MotionIntensity) => void;
+  setTelemetryRibbonCollapsed: (collapsed: boolean) => void;
+  toggleTelemetryRibbon: () => void;
   setTelemetryIntervalMs: (ms: number) => void;
   setStatusFilter: (filter: StatusFilter) => void;
   setCategoryFilter: (cat: Category | 'all') => void;
@@ -166,6 +185,7 @@ interface DownloadStoreState {
   setGoogleDriveOpen: (open: boolean) => void;
   setWebdavOpen: (open: boolean, presetProfileId?: string) => void;
   setCloudExplorerOpen: (open: boolean) => void;
+  openCloudExplorer: (preset?: CloudExplorerPreset) => void;
   setCloudSafetyOpen: (open: boolean) => void;
   setStatsModalOpen: (open: boolean) => void;
   openArchivePreview: (target: ArchivePreviewTarget) => void;
@@ -261,7 +281,11 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   viewMode: 'basic',
   theme: 'dark',
   uiStyle: 'apple',
+  motionIntensity: 'full',
+  telemetryRibbonCollapsed: false,
   telemetryIntervalMs: 1000,
+  globalSpeedHistory: [],
+  activeSegmentSpeeds: [],
   statusFilter: 'all',
   categoryFilter: 'all',
   searchQuery: '',
@@ -286,6 +310,7 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   webdavOpen: false,
   webdavPresetProfileId: '',
   cloudExplorerOpen: false,
+  cloudExplorerPreset: null,
   cloudSafetyOpen: false,
   statsModalOpen: false,
   btModalOpen: false,
@@ -308,6 +333,15 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       typeof window !== 'undefined'
         ? (localStorage.getItem('fluxget_ui_style') as UiStyle) || 'apple'
         : 'apple';
+    const savedThemeRaw =
+      typeof window !== 'undefined' ? localStorage.getItem('fluxget_theme') : null;
+    const initialTheme: AppTheme = isValidAppTheme(savedThemeRaw) ? savedThemeRaw : 'dark';
+    const savedMotionRaw =
+      typeof window !== 'undefined' ? localStorage.getItem('fluxget_motion_intensity') : null;
+    const initialMotion: MotionIntensity =
+      savedMotionRaw === 'balanced' || savedMotionRaw === 'reduced' ? savedMotionRaw : 'full';
+    const initialCollapsed =
+      typeof window !== 'undefined' && localStorage.getItem('fluxget_ribbon_collapsed') === 'true';
     const savedIntervalRaw =
       typeof window !== 'undefined'
         ? Number(localStorage.getItem('fluxget_telemetry_interval_ms'))
@@ -317,7 +351,15 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
         ? savedIntervalRaw
         : 1000;
     document.documentElement.setAttribute('data-style', initialStyle);
-    set({ uiStyle: initialStyle, telemetryIntervalMs: initialIntervalMs });
+    document.documentElement.setAttribute('data-theme', initialTheme);
+    document.documentElement.setAttribute('data-motion', initialMotion);
+    set({
+      uiStyle: initialStyle,
+      theme: initialTheme,
+      motionIntensity: initialMotion,
+      telemetryRibbonCollapsed: initialCollapsed,
+      telemetryIntervalMs: initialIntervalMs,
+    });
 
     fluxClient
       .getPlatformInfo()
@@ -328,8 +370,11 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       .getSettings()
       .then((settings) => {
         const viewMode = settings.viewMode === 'pro' ? 'pro' : 'basic';
-        const theme = settings.theme === 'light' ? 'light' : 'dark';
+        const theme: AppTheme = isValidAppTheme(settings.theme) ? settings.theme : 'dark';
         document.documentElement.setAttribute('data-theme', theme);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('fluxget_theme', theme);
+        }
         set({
           settings,
           viewMode,
@@ -359,19 +404,40 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       prevSignature = snap.tasks.map((t) => `${t.id}:${t.status}`).join('|');
       lastUiCommitAt = Date.now();
       latestDeferredSnap = null;
-      set((state) => ({
-        tasks: snap.tasks,
-        globalSpeedBps: snap.globalSpeedBps,
-        globalSpeedLimitBps: snap.globalSpeedLimitBps,
-        activeTaskCount: snap.activeTaskCount,
-        activeWorkerCount: snap.activeWorkerCount,
-        hostPoolActive: snap.hostPoolActive,
-        fullscreenQuietActive: Boolean(snap.fullscreenQuietActive),
-        inspectedDetail:
-          snap.inspectedDetail && snap.inspectedDetail.taskId === state.inspectedTaskId
-            ? snap.inspectedDetail
-            : state.inspectedDetail,
-      }));
+      set((state) => {
+        const nextSegSpeeds = Array.isArray(snap.activeSegmentSpeeds)
+          ? snap.activeSegmentSpeeds.slice(0, 16)
+          : [];
+        const combinedGlobal = snap.globalSpeedBps + state.btDownloadSpeedBps;
+        let nextHistory: number[];
+        if (Array.isArray(snap.globalSpeedHistory) && snap.globalSpeedHistory.length > 0) {
+          nextHistory = snap.globalSpeedHistory.slice(-60);
+        } else if (
+          snap.activeTaskCount > 0 ||
+          combinedGlobal > 0 ||
+          (state.globalSpeedHistory[state.globalSpeedHistory.length - 1] ?? 0) > 0
+        ) {
+          const prev = state.globalSpeedHistory;
+          nextHistory = prev.length >= 60 ? [...prev.slice(1), combinedGlobal] : [...prev, combinedGlobal];
+        } else {
+          nextHistory = state.globalSpeedHistory;
+        }
+        return {
+          tasks: snap.tasks,
+          globalSpeedBps: snap.globalSpeedBps,
+          globalSpeedLimitBps: snap.globalSpeedLimitBps,
+          activeTaskCount: snap.activeTaskCount,
+          activeWorkerCount: snap.activeWorkerCount,
+          hostPoolActive: snap.hostPoolActive,
+          fullscreenQuietActive: Boolean(snap.fullscreenQuietActive),
+          activeSegmentSpeeds: nextSegSpeeds,
+          globalSpeedHistory: nextHistory,
+          inspectedDetail:
+            snap.inspectedDetail && snap.inspectedDetail.taskId === state.inspectedTaskId
+              ? snap.inspectedDetail
+              : state.inspectedDetail,
+        };
+      });
     };
 
     const onVisibilityChange = () => {
@@ -597,16 +663,46 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     }
   },
 
-  toggleTheme: () => {
-    const next = get().theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    set({ theme: next });
+  setTheme: (nextTheme) => {
+    if (!isValidAppTheme(nextTheme)) return;
+    document.documentElement.setAttribute('data-theme', nextTheme);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('fluxget_theme', nextTheme);
+    }
+    set({ theme: nextTheme });
     const s = get().settings;
     if (s) {
-      const updated: EngineSettings = { ...s, theme: next };
+      const updated: EngineSettings = { ...s, theme: nextTheme };
       set({ settings: updated });
       fluxClient.updateSettings(updated).catch(() => {});
     }
+  },
+
+  toggleTheme: () => {
+    const cur = get().theme;
+    const idx = THEME_CYCLE_ORDER.indexOf(cur);
+    const next = THEME_CYCLE_ORDER[(idx + 1) % THEME_CYCLE_ORDER.length] ?? 'dark';
+    get().setTheme(next);
+  },
+
+  setMotionIntensity: (motionIntensity) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('fluxget_motion_intensity', motionIntensity);
+    }
+    document.documentElement.setAttribute('data-motion', motionIntensity);
+    set({ motionIntensity });
+  },
+
+  setTelemetryRibbonCollapsed: (telemetryRibbonCollapsed) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('fluxget_ribbon_collapsed', String(telemetryRibbonCollapsed));
+    }
+    set({ telemetryRibbonCollapsed });
+  },
+
+  toggleTelemetryRibbon: () => {
+    const next = !get().telemetryRibbonCollapsed;
+    get().setTelemetryRibbonCollapsed(next);
   },
 
   setUiStyle: (uiStyle) => {
@@ -702,10 +798,37 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
   setSettingsModalOpen: (settingsModalOpen) => set({ settingsModalOpen }),
   setExtensionGuideOpen: (extensionGuideOpen) => set({ extensionGuideOpen }),
   setBundleModalOpen: (bundleModalOpen) => set({ bundleModalOpen }),
-  setGoogleDriveOpen: (googleDriveOpen) => set({ googleDriveOpen }),
-  setWebdavOpen: (webdavOpen, presetProfileId = '') =>
-    set({ webdavOpen, webdavPresetProfileId: webdavOpen ? presetProfileId : '' }),
-  setCloudExplorerOpen: (cloudExplorerOpen) => set({ cloudExplorerOpen }),
+  setGoogleDriveOpen: (open) =>
+    open
+      ? set({
+          googleDriveOpen: false,
+          cloudExplorerOpen: true,
+          cloudExplorerPreset: { targetKind: 'gdrive', tab: 'browse' },
+        })
+      : set({ googleDriveOpen: false }),
+  setWebdavOpen: (open, presetProfileId = '') =>
+    open
+      ? set({
+          webdavOpen: false,
+          webdavPresetProfileId: '',
+          cloudExplorerOpen: true,
+          cloudExplorerPreset: {
+            targetKind: 'webdav',
+            profileId: presetProfileId || undefined,
+            tab: 'browse',
+          },
+        })
+      : set({ webdavOpen: false, webdavPresetProfileId: '' }),
+  setCloudExplorerOpen: (cloudExplorerOpen) =>
+    set({
+      cloudExplorerOpen,
+      ...(cloudExplorerOpen ? {} : { cloudExplorerPreset: null }),
+    }),
+  openCloudExplorer: (preset) =>
+    set({
+      cloudExplorerOpen: true,
+      cloudExplorerPreset: preset ?? null,
+    }),
   setCloudSafetyOpen: (cloudSafetyOpen) => set({ cloudSafetyOpen }),
   setStatsModalOpen: (statsModalOpen) => set({ statsModalOpen }),
   openArchivePreview: (archivePreviewTarget) => set({ archivePreviewTarget }),
@@ -910,11 +1033,15 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
 
   saveSettings: async (next) => {
     const saved = await fluxClient.updateSettings(next);
-    document.documentElement.setAttribute('data-theme', saved.theme);
+    const resolvedTheme: AppTheme = isValidAppTheme(saved.theme) ? saved.theme : 'dark';
+    document.documentElement.setAttribute('data-theme', resolvedTheme);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('fluxget_theme', resolvedTheme);
+    }
     set({
       settings: saved,
       viewMode: saved.viewMode === 'pro' ? 'pro' : 'basic',
-      theme: saved.theme === 'light' ? 'light' : 'dark',
+      theme: resolvedTheme,
       globalSpeedLimitBps: saved.globalSpeedLimitBps,
     });
   },

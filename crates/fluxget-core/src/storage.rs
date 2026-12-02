@@ -3,8 +3,8 @@ use crate::cloud_sync_snapshot::CloudSyncTargetConfig;
 use crate::cloud_watch::CloudWatchRule;
 use crate::models::{
     AutoUploadTarget, Category, DownloadTask, DuplicateAction, EngineSettings, GdriveAccountRecord,
-    MediaTaskOptions, SegmentSnapshot, SegmentState, SiteProfile, TaskStatus, UpdateChannel,
-    UploadRecord, DEFAULT_CONNECTIONS,
+    MediaTaskOptions, SegmentSnapshot, SegmentState, SiteProfile, SpeedSmoothingMode, TaskStatus,
+    UpdateChannel, UploadRecord, DEFAULT_CONNECTIONS,
 };
 use crate::network_routing::DohProvider;
 use crate::platform::{default_download_dir, dpapi_protect_string, dpapi_unprotect_string};
@@ -305,6 +305,7 @@ impl Storage {
             doh_provider: DohProvider::Cloudflare,
             doh_custom_url: String::new(),
             prefer_http3: false,
+            speed_smoothing_mode: SpeedSmoothingMode::Balanced,
         };
         let serialized = serde_json::to_string(&defaults)?;
         conn.execute(
