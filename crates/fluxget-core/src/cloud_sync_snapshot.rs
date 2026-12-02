@@ -332,7 +332,7 @@ pub fn encrypt_snapshot(
     let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
         .map_err(|_| anyhow::anyhow!("無法初始化 AES-256-GCM 金鑰"))?;
     let key = LessSafeKey::new(unbound);
-    let nonce = Nonce::assume_unique_for_nonce(nonce_bytes);
+    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
     let mut in_out = plaintext;
     key.seal_in_place_append_tag(nonce, Aad::from(SYNC_AAD), &mut in_out)
@@ -387,7 +387,7 @@ pub fn decrypt_snapshot(
     let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
         .map_err(|_| anyhow::anyhow!("無法建立 AES-256-GCM 解密金鑰"))?;
     let key = LessSafeKey::new(unbound);
-    let nonce = Nonce::assume_unique_for_nonce(nonce_bytes);
+    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
     let plain_slice = key
         .open_in_place(nonce, Aad::from(SYNC_AAD), &mut ciphertext)
@@ -506,7 +506,7 @@ pub async fn push_envelope_to_target(
         }
         "webdav" => {
             let prof = find_profile(data_dir, &cfg.profile_id)?;
-            let client = build_webdav_client(&prof)?;
+            let client = build_webdav_client(prof.allow_insecure_tls, 60)?;
             let auth = basic_auth_header(&prof.username, &prof.password);
             let raw_path = if cfg.remote_path.trim().is_empty() {
                 DEFAULT_WEBDAV_SYNC_PATH
@@ -568,7 +568,7 @@ pub async fn pull_envelope_from_target(
         }
         "webdav" => {
             let prof = find_profile(data_dir, &cfg.profile_id)?;
-            let client = build_webdav_client(&prof)?;
+            let client = build_webdav_client(prof.allow_insecure_tls, 60)?;
             let auth = basic_auth_header(&prof.username, &prof.password);
             let raw_path = if cfg.remote_path.trim().is_empty() {
                 DEFAULT_WEBDAV_SYNC_PATH

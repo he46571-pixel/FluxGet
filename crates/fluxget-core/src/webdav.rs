@@ -1268,9 +1268,9 @@ pub fn parse_webdav_date_ms(raw: &str) -> Option<u64> {
     // 2. RFC 1123 / RFC 850: "Wed, 21 Oct 2015 07:28:00 GMT" or "Wednesday, 21-Oct-15 07:28:00 GMT"
     if let Some((_, after_comma)) = s.split_once(',') {
         let parts: Vec<&str> = after_comma.split_whitespace().collect();
-        if parts.len() >= 4 {
+        if parts.len() >= 3 {
             // RFC 850: "21-Oct-15 07:28:00 GMT"
-            if parts[0].contains('-') && parts.len() >= 3 {
+            if parts[0].contains('-') {
                 let dmy: Vec<&str> = parts[0].split('-').collect();
                 if dmy.len() == 3 {
                     let day: u32 = dmy[0].parse().ok()?;

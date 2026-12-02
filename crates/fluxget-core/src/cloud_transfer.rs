@@ -157,7 +157,7 @@ pub fn start_cloud_transfer_job(
         filename: initial_name,
         source_kind: src_kind,
         source_label,
-        dest_kind,
+        dest_kind: dst_kind,
         dest_label,
         dest_path,
         transferred_bytes: 0,

@@ -159,7 +159,7 @@ struct TgApiResponse<T> {
     description: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct TgUser {
     #[serde(default)]
     username: Option<String>,

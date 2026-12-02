@@ -150,7 +150,7 @@ export const SettingsModal: React.FC = () => {
               { id: 'sites', label: '站點認證 (Site Profiles)' },
               { id: 'cloud', label: '雲端同步、規則與備份' },
               { id: 'media', label: '影音核心與診斷' },
-              { id: 'updater', label: '版本更新' },
+              ...(inTauri ? [{ id: 'updater', label: '版本更新' } as const] : []),
             ] as const
           ).map((item) => (
             <button

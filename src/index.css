@@ -546,8 +546,8 @@ select optgroup {
 }
 
 .toolbar-spotlight {
-  flex: 1;
-  min-width: 170px;
+  flex: 1 1 180px;
+  min-width: 96px;
   max-width: 430px;
   display: flex;
   align-items: center;
@@ -2103,11 +2103,11 @@ select optgroup {
 }
 
 [data-style='apple'] .sidebar-scroll {
-  padding: 8px 8px 6px;
+  padding: 6px 8px 4px;
 }
 
 [data-style='apple'] .nav-group {
-  margin-bottom: 10px;
+  margin-bottom: 7px;
 }
 
 [data-style='apple'] .nav-group-label {
@@ -2121,9 +2121,9 @@ select optgroup {
 [data-style='apple'] .nav-item {
   border-radius: 10px;
   margin: 1px 0;
-  padding: 6px 10px;
+  padding: 5px 10px;
   font-weight: 500;
-  font-size: 12.8px;
+  font-size: 12.6px;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -2465,22 +2465,61 @@ select optgroup {
 }
 
 /* Responsive Toolbar & Sidebar Compression */
-@media (max-width: 1120px) {
-  [data-style='apple'] .sidebar {
-    width: 220px;
+@media (max-width: 1340px) {
+  .top-header {
+    gap: 7px;
+    padding: 8px 10px;
+  }
+  .toolbar-left {
+    gap: 5px;
+  }
+  .toolbar-right {
+    gap: 5px;
+  }
+  .btn-label-compact {
+    display: none;
   }
   .speed-meter-box select {
-    padding-left: 5px;
-    max-width: 96px;
+    padding-left: 4px;
+    max-width: 88px;
+  }
+}
+
+@media (max-width: 1120px) {
+  [data-style='apple'] .sidebar {
+    width: 212px;
+  }
+  .sidebar {
+    width: 212px;
+  }
+  .toolbar-spotlight {
+    min-width: 84px;
   }
 }
 
 @media (max-width: 1020px) {
-  .btn-label-compact {
-    display: none;
+  [data-style='apple'] .sidebar,
+  .sidebar {
+    width: 196px;
+  }
+  [data-style='apple'] .top-header .btn-capsule,
+  [data-style='apple'] .top-header .btn-primary {
+    padding: 0 10px;
+  }
+  [data-style='apple'] .top-header .btn-icon {
+    width: 29px;
+    height: 29px;
+  }
+  [data-style='apple'] .speed-meter-box {
+    padding: 0 7px;
+  }
+  .speed-meter-box select {
+    max-width: 72px;
+    font-size: 11px;
   }
   .toolbar-spotlight {
-    min-width: 130px;
+    min-width: 72px;
+    padding: 0 4px 0 9px;
   }
 }
 

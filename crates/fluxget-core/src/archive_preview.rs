@@ -699,7 +699,7 @@ pub fn analyze_archive_security(
     };
 
     for entry in entries.iter_mut() {
-        let p = &entry.path;
+        let p = entry.path.clone();
         if p.split(['/', '\\']).any(|seg| seg == "..") {
             let msg = format!("偵測到路徑穿越序列 (..)：{p}");
             push_warn(entry, "path_traversal", ArchiveSecuritySeverity::Critical, msg);

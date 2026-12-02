@@ -1,5 +1,6 @@
 use crate::models::{Category, DownloadTask};
-use crate::network_routing::{client_for_target, ProxyClientPool};
+use crate::network_routing::ProxyClientPool;
+use crate::probe::client_for_target;
 use crate::platform::sanitize_windows_filename;
 use anyhow::{Context, Result};
 use regex::Regex;

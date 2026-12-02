@@ -1,5 +1,6 @@
 use crate::models::EngineSettings;
-use crate::network_routing::{client_for_target, ProxyClientPool};
+use crate::network_routing::ProxyClientPool;
+use crate::probe::client_for_target;
 use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -303,9 +304,9 @@ async fn inspect_github_release(
             .send()
             .await?
             .error_for_status()?;
-        let mut items: Vec<GhRelease> = list_resp.json().await?;
+        let items: Vec<GhRelease> = list_resp.json().await?;
         items
-            .drain(..)
+            .into_iter()
             .next()
             .context("此 GitHub 儲存庫尚未發佈任何 Release 資產")?
     } else {

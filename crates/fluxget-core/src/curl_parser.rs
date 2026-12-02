@@ -73,6 +73,7 @@ fn tokenize_curl(raw: &str) -> Result<Vec<String>> {
         None,
         Single,
         Double,
+        CmdCaretDouble,
         AnsiC,
     }
     let mut quote = Quote::None;
@@ -91,6 +92,13 @@ fn tokenize_curl(raw: &str) -> Result<Vec<String>> {
                         i += 3;
                         continue;
                     }
+                }
+                // `^"` cmd.exe caret-quoted string
+                if ch == '^' && i + 1 < len && chars[i + 1] == '"' {
+                    quote = Quote::CmdCaretDouble;
+                    in_token = true;
+                    i += 2;
+                    continue;
                 }
                 // `^` cmd.exe escape inside unquoted region
                 if ch == '^' {
@@ -176,6 +184,18 @@ fn tokenize_curl(raw: &str) -> Result<Vec<String>> {
                     }
                 } else if ch == '^' && i + 1 < len && chars[i + 1] == '"' {
                     cur.push('"');
+                    i += 2;
+                } else {
+                    cur.push(ch);
+                    i += 1;
+                }
+            }
+            Quote::CmdCaretDouble => {
+                if ch == '^' && i + 1 < len && chars[i + 1] == '"' {
+                    quote = Quote::None;
+                    i += 2;
+                } else if ch == '^' && i + 1 < len {
+                    cur.push(chars[i + 1]);
                     i += 2;
                 } else {
                     cur.push(ch);
